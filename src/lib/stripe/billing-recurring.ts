@@ -2,7 +2,8 @@ import type { ClientUpgradeRequestPayload } from "@/lib/client/entitlements";
 
 /**
  * Only the platform contract (annual licence, paid monthly) uses Stripe
- * subscription Checkout. Seats, assessment add-ons, and delivery features are
+ * subscription Checkout. Seats added later are monthly items on that same
+ * subscription (no Checkout); assessment add-ons and delivery features are
  * one-off payment Checkout.
  */
 export function payloadUsesSubscriptionCheckout(
@@ -14,11 +15,11 @@ export function payloadUsesSubscriptionCheckout(
   );
 }
 
-/** One-off HM seat unlock amount (pence). */
+/** Monthly price of each HM seat added after activation (pence). */
 export function monthlySeatPricePence(
   pricing: Record<string, number | string>,
 ): number {
-  return Number(pricing.seatOneOffPence ?? pricing.seatMonthlyPence ?? 0);
+  return Number(pricing.seatMonthlyPence ?? 0);
 }
 
 /** One-off assessment add-on unlock amount (pence). */

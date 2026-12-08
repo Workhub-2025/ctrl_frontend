@@ -49,7 +49,7 @@ import { ContractTier, ContractTierPricing } from "@/types";
 type PricingForm = {
   currency: string;
   basePlatformYearlyPence: number;
-  seatOneOffPence: number;
+  seatMonthlyPence: number;
   assessmentAddonPence: number;
   featurePrices: Record<string, number>;
   founderOfferExpiresAt: string | null;
@@ -142,7 +142,7 @@ export function AdminBillingContent() {
   const [pricing, setPricing] = useState<PricingForm>({
     currency: "gbp",
     basePlatformYearlyPence: 0,
-    seatOneOffPence: 0,
+    seatMonthlyPence: 0,
     assessmentAddonPence: 0,
     featurePrices: {},
     founderOfferExpiresAt: null,
@@ -167,7 +167,7 @@ export function AdminBillingContent() {
           fallback: {
             currency: "gbp",
             basePlatformYearlyPence: 0,
-            seatOneOffPence: 0,
+            seatMonthlyPence: 0,
             assessmentAddonPence: 0,
             featurePrices: {},
             founderOfferExpiresAt: null,
@@ -184,7 +184,7 @@ export function AdminBillingContent() {
               basePlatformYearlyPence: Number(
                 data.basePlatformYearlyPence ?? data.basePlatformMonthlyPence ?? 0
               ),
-              seatOneOffPence: Number(data.seatOneOffPence ?? data.seatMonthlyPence ?? 0),
+              seatMonthlyPence: Number(data.seatMonthlyPence ?? 0),
               assessmentAddonPence: Number(data.assessmentAddonPence ?? 0),
               featurePrices: (data.featurePrices as Record<string, number>) ?? {},
               founderOfferExpiresAt: data.founderOfferExpiresAt ? String(data.founderOfferExpiresAt) : null,
@@ -205,7 +205,7 @@ export function AdminBillingContent() {
       setPricing({
         currency: pricing.currency,
         basePlatformYearlyPence: pricing.basePlatformYearlyPence,
-        seatOneOffPence: pricing.seatOneOffPence,
+        seatMonthlyPence: pricing.seatMonthlyPence,
         assessmentAddonPence: pricing.assessmentAddonPence,
         featurePrices: pricing.featurePrices,
         founderOfferExpiresAt: pricing.founderOfferExpiresAt,
@@ -469,15 +469,15 @@ export function AdminBillingContent() {
               <AdminSectionHeader
                 className="flex-1 sm:items-start"
                 title="Standard upgrade pricing"
-                description="Global one-off charges for platform seat increases and new assessments. Contract licence remains annual, paid monthly."
+                description="Global prices for upgrades. Seats added after activation are billed monthly on the contract subscription; assessments and delivery features are one-off. Changes apply to new purchases only. Contract licence remains annual, paid monthly."
               />
             </div>
             <div className="grid gap-5 md:grid-cols-2">
               <PoundField
-                label="Extra HM seat (one-off unlock)"
-                pence={pricing.seatOneOffPence}
+                label="Extra HM seat (per month)"
+                pence={pricing.seatMonthlyPence}
                 onChangePence={(value) =>
-                  setPricing((current) => ({ ...current, seatOneOffPence: value }))
+                  setPricing((current) => ({ ...current, seatMonthlyPence: value }))
                 }
                 icon={Users}
               />

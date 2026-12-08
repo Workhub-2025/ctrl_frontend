@@ -206,6 +206,8 @@ export type ClientUpgradeRequestRecord = {
   payload: ClientUpgradeRequestPayload;
   billingStatus?: string;
   amountDuePence?: number | null;
+  /** Extra seats added to the monthly contract bill; not due at checkout. */
+  monthlyAmountPence?: number;
   currency?: string;
   stripeCheckoutSessionId?: string | null;
   checkoutUrl?: string | null;

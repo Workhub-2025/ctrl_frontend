@@ -77,19 +77,30 @@ function isPayableRequest(request: {
   billingStatus?: string;
   upgradeType?: string;
   amountDuePence?: number | null;
+  monthlyAmountPence?: number;
 }) {
+  // Extra seats are billed monthly on the contract subscription, so a
+  // seats-only request has nothing due now but still needs confirming.
   return (
     request.upgradeType !== "seat_decrease" &&
-    (request.amountDuePence ?? 0) > 0 &&
+    ((request.amountDuePence ?? 0) > 0 || (request.monthlyAmountPence ?? 0) > 0) &&
     (request.billingStatus === "invoice_sent" ||
       request.billingStatus === "requested")
   );
+}
+
+function payLabel(request: {
+  amountDuePence?: number | null;
+  monthlyAmountPence?: number;
+}) {
+  return (request.amountDuePence ?? 0) > 0 ? "Pay now" : "Add seats";
 }
 
 function pendingPaymentFromRequest(request: {
   id: string;
   subject: string;
   amountDuePence?: number | null;
+  monthlyAmountPence?: number;
   currency?: string | null;
   payload?: { type?: string; lineItems?: PendingPayment["lineItems"] };
 }): PendingPayment {
@@ -97,6 +108,7 @@ function pendingPaymentFromRequest(request: {
     id: request.id,
     subject: request.subject,
     amountDuePence: request.amountDuePence ?? null,
+    monthlyAmountPence: request.monthlyAmountPence ?? 0,
     currency: request.currency ?? "gbp",
     ...(request.payload?.type === "upgrade_bundle" && request.payload.lineItems
       ? { lineItems: request.payload.lineItems }
@@ -533,6 +545,15 @@ export function ClientUpgradeContent() {
                       )}
                     </p>
                   ) : null}
+                  {(request.monthlyAmountPence ?? 0) > 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      +{formatMoney(
+                        request.monthlyAmountPence ?? 0,
+                        request.currency ?? "gbp"
+                      )}
+                      /mo on your contract bill
+                    </p>
+                  ) : null}
                 </div>
                 <Button
                   size="sm"
@@ -545,7 +566,7 @@ export function ClientUpgradeContent() {
                   {payingRequestId === request.id ? (
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                   ) : null}
-                  Pay now
+                  {payLabel(request)}
                 </Button>
               </li>
             ))}
@@ -656,7 +677,7 @@ export function ClientUpgradeContent() {
                         {payingRequestId === request.id ? (
                           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                         ) : null}
-                        Pay now
+                        {payLabel(request)}
                       </Button>
                     ) : null}
                   </li>

@@ -17,11 +17,14 @@ export type PendingPayment = {
   id: string;
   subject: string;
   amountDuePence?: number | null;
+  /** Extra seats added to the monthly contract bill (not charged here). */
+  monthlyAmountPence?: number;
   currency?: string | null;
   lineItems?: ReadonlyArray<{
     label: string;
     quantity: number;
     unitAmountPence: number;
+    billingInterval?: "month" | "once";
   }>;
 };
 
@@ -42,6 +45,9 @@ export function ClientPaymentConfirmDialog({
 }) {
   const currency = payment?.currency ?? "gbp";
   const lineItems = payment?.lineItems ?? [];
+  const monthly = payment?.monthlyAmountPence ?? 0;
+  // Only seats, billed on the subscription: nothing is paid on Stripe now.
+  const seatsOnly = monthly > 0 && !(payment?.amountDuePence && payment.amountDuePence > 0);
 
   return (
     <AlertDialog
@@ -52,7 +58,9 @@ export function ClientPaymentConfirmDialog({
     >
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Confirm this payment</AlertDialogTitle>
+          <AlertDialogTitle>
+            {seatsOnly ? "Confirm the seat change" : "Confirm this payment"}
+          </AlertDialogTitle>
           <AlertDialogDescription>
             {payment?.subject ?? "Review the charge before continuing."}
           </AlertDialogDescription>
@@ -72,28 +80,44 @@ export function ClientPaymentConfirmDialog({
                   </span>
                   <span className="font-medium text-foreground">
                     {formatMoney(item.unitAmountPence * item.quantity, currency)}
+                    {item.billingInterval === "month" ? "/mo" : ""}
                   </span>
                 </li>
               ))}
             </ul>
           ) : null}
 
-          <div className="flex items-baseline justify-between gap-4 border-t border-border/60 pt-3">
-            <span className="text-sm font-semibold text-foreground">
-              Amount due
-            </span>
-            <span className="text-lg font-semibold tabular-nums text-foreground">
-              {payment?.amountDuePence
-                ? formatMoney(payment.amountDuePence, currency)
-                : "—"}
-            </span>
-          </div>
+          {monthly > 0 ? (
+            <div className="flex items-baseline justify-between gap-4 border-t border-border/60 pt-3">
+              <span className="text-sm font-semibold text-foreground">
+                Added to your monthly bill
+              </span>
+              <span className="text-lg font-semibold tabular-nums text-foreground">
+                {formatMoney(monthly, currency)}/mo
+              </span>
+            </div>
+          ) : null}
+          {seatsOnly ? null : (
+            <div className="flex items-baseline justify-between gap-4 border-t border-border/60 pt-3">
+              <span className="text-sm font-semibold text-foreground">
+                Amount due now
+              </span>
+              <span className="text-lg font-semibold tabular-nums text-foreground">
+                {payment?.amountDuePence
+                  ? formatMoney(payment.amountDuePence, currency)
+                  : "—"}
+              </span>
+            </div>
+          )}
         </div>
 
         <p className="text-xs leading-relaxed text-muted-foreground">
-          You will confirm the payment on Stripe&apos;s secure page, including
-          when a card or Direct Debit is already saved. Nothing is charged until
-          you complete it there.
+          {seatsOnly
+            ? "The seats are added to your contract subscription straight away. The part-month is charged on your next monthly bill."
+            : "You will confirm the payment on Stripe\u2019s secure page, including when a card or Direct Debit is already saved. Nothing is charged until you complete it there."}
+          {!seatsOnly && monthly > 0
+            ? " Extra seats are added to your monthly bill once the payment completes."
+            : ""}
         </p>
 
         <AlertDialogFooter>
@@ -110,7 +134,7 @@ export function ClientPaymentConfirmDialog({
             {busy ? (
               <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
             ) : null}
-            Continue to payment
+            {seatsOnly ? "Add seats" : "Continue to payment"}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

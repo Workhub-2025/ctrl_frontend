@@ -8,7 +8,7 @@ export type { ClientUpgradeBundleItem, ClientUpgradeBundleLineItem };
 
 export type ClientUpgradePricing = {
   currency?: string;
-  seatOneOffPence?: number;
+  /** Each seat added after activation, billed monthly on the contract subscription. */
   seatMonthlyPence?: number;
   assessmentAddonPence?: number;
   featurePrices?: Record<string, number>;
@@ -46,7 +46,7 @@ export function createEmptyUpgradeDraft(currentSeats: number): ClientUpgradeDraf
 }
 
 function seatMonthlyPrice(pricing: ClientUpgradePricing) {
-  return pricing.seatOneOffPence ?? pricing.seatMonthlyPence ?? 0;
+  return pricing.seatMonthlyPence ?? 0;
 }
 
 export function computePendingChanges(input: {
@@ -133,7 +133,7 @@ export function computeLineItems(
             label: `${additional} additional HM seat${additional === 1 ? "" : "s"}`,
             quantity: additional,
             unitAmountPence,
-            billingInterval: "once",
+            billingInterval: "month",
             ctrlLineKind: "hm_seats",
           });
         }

@@ -246,7 +246,7 @@ export function ClientUpgradeBuilder({
             Hiring manager seats
           </div>
           <p className="text-sm text-muted-foreground">
-            One-off unlocks. Increase capacity here — seats are not reduced through this portal.
+            Each extra seat is added to your monthly contract bill. Increase capacity here — seats are not reduced through this portal.
           </p>
           <div className="flex max-w-sm items-center gap-3">
             <Button
@@ -502,28 +502,26 @@ export function ClientUpgradeBuilder({
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-3">
-                    <span className="text-muted-foreground">One-time due on first invoice</span>
+                    <span className="text-muted-foreground">One-off, paid now at checkout</span>
                     <span className="font-semibold text-foreground">
                       {formatMoney(oneTimeTotal, pricing?.currency ?? "gbp")}
                     </span>
                   </div>
                 </div>
               ) : null}
-              <div className="flex items-center justify-between gap-3 border-t border-border/50 pt-3 text-sm font-semibold">
-                <span>
-                  {monthlyRecurringTotal > 0 && oneTimeTotal === 0
-                    ? "Monthly total"
-                    : "Total"}
-                </span>
-                <span>
-                  {formatMoney(estimatedTotal, pricing?.currency ?? "gbp")}
-                  {monthlyRecurringTotal > 0 && oneTimeTotal === 0 ? "/mo" : ""}
-                </span>
-              </div>
+              {monthlyRecurringTotal > 0 && oneTimeTotal > 0 ? null : (
+                <div className="flex items-center justify-between gap-3 border-t border-border/50 pt-3 text-sm font-semibold">
+                  <span>{monthlyRecurringTotal > 0 ? "Added to your monthly bill" : "Total"}</span>
+                  <span>
+                    {formatMoney(estimatedTotal, pricing?.currency ?? "gbp")}
+                    {monthlyRecurringTotal > 0 ? "/mo" : ""}
+                  </span>
+                </div>
+              )}
               {monthlyRecurringTotal > 0 ? (
                 <p className="text-[11px] text-muted-foreground">
-                  {BILLING_CYCLE_PRO_RATA_HINT} Stripe Checkout shows the exact amount due
-                  today.
+                  {BILLING_CYCLE_PRO_RATA_HINT} New seats are added to your contract
+                  subscription; the first month is prorated on your next bill.
                 </p>
               ) : null}
             </div>
