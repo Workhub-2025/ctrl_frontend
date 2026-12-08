@@ -158,9 +158,32 @@ export const portalMutedBubbleClass =
 export const portalCodeSurfaceClass =
   "overflow-x-auto rounded-lg border border-border bg-muted/30";
 
-/** Semantic score meter (low → high) for integrity and composite scores. */
+/**
+ * Score meter track fill (no colour). Pair with {@link portalScoreMeterToneClass}
+ * so the fill encodes the score band.
+ */
 export const portalScoreMeterClass =
-  "h-full rounded-full bg-primary transition-[width] duration-300";
+  "h-full rounded-full transition-[width] duration-300";
+
+/** Lower bounds (0–100) of the weighted-score bands. Change here only. */
+export const PORTAL_SCORE_BAND_HIGH_MIN = 70;
+export const PORTAL_SCORE_BAND_MID_MIN = 40;
+
+export type PortalScoreBand = "high" | "mid" | "low";
+
+export function portalScoreBand(score: number): PortalScoreBand {
+  if (score >= PORTAL_SCORE_BAND_HIGH_MIN) return "high";
+  if (score >= PORTAL_SCORE_BAND_MID_MIN) return "mid";
+  return "low";
+}
+
+/** Fill for a 0–100 score meter: success ≥ 70, warning ≥ 40, destructive below. */
+export function portalScoreMeterToneClass(score: number): string {
+  const band = portalScoreBand(score);
+  if (band === "high") return portalResultBarPassClass;
+  if (band === "mid") return portalResultBarWarnClass;
+  return portalResultBarFailClass;
+}
 
 /** Positive action button (approve, confirm) in HM reports. */
 export const portalSuccessButtonClass =
