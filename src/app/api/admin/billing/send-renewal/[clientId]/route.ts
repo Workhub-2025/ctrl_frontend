@@ -50,6 +50,19 @@ function getActiveContract(contracts: FirebaseContractRow[]) {
   );
 }
 
+/**
+ * The contract to renew: the current one, or the most recent contract that
+ * lapsed (the backend renews an expired contract from the payment date).
+ */
+function getRenewableContract(contracts: FirebaseContractRow[]) {
+  const current = getActiveContract(contracts);
+  if (current) return { contract: current, lapsed: false };
+  const lapsed = contracts
+    .filter((contract) => contract.status === "expired" && contract.endDate)
+    .sort((a, b) => (b.endDate ?? "").localeCompare(a.endDate ?? ""))[0];
+  return lapsed ? { contract: lapsed, lapsed: true } : null;
+}
+
 function resolveAnnualContractPrice(
   contract: {
     tier?: string;
@@ -104,10 +117,11 @@ export async function POST(
       billing.listOrganizationContracts(clientId),
       billing.listPrices(),
     ]);
-    const contract = getActiveContract(contracts);
+    const renewable = getRenewableContract(contracts);
+    const contract = renewable?.contract;
     if (!contract?.documentId || !contract.endDate) {
       return NextResponse.json(
-        { error: "No active contract found for this client" },
+        { error: "No active or lapsed contract found for this client" },
         { status: 400 },
       );
     }
@@ -126,7 +140,11 @@ export async function POST(
 
     const clientName = org.legalName || "Client";
     const currentEndDate = contract.endDate.slice(0, 10);
-    const newEndDate = addOneYearToDate(currentEndDate);
+    // A lapsed contract restarts on the payment date; this is the estimate
+    // shown to the client if they pay today.
+    const newEndDate = addOneYearToDate(
+      renewable?.lapsed ? new Date().toISOString().slice(0, 10) : currentEndDate,
+    );
     const payload: ClientUpgradeRequestPayload = {
       type: "contract_extension",
       contractDocumentId: contract.documentId,
