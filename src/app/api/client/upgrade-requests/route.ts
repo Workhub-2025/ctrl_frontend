@@ -20,6 +20,7 @@ function mapFirebaseRequest(row: {
   payload?: unknown;
   billingStatus?: string;
   amountDuePence?: number | null;
+  monthlyAmountPence?: number | null;
   currency?: string;
   stripeCheckoutSessionId?: string | null;
   createdAt?: string | Date;
@@ -51,6 +52,7 @@ function mapFirebaseRequest(row: {
     payload,
     billingStatus: row.billingStatus ?? "requested",
     amountDuePence: row.amountDuePence ?? null,
+    monthlyAmountPence: Number(row.monthlyAmountPence ?? 0),
     currency: row.currency ?? "gbp",
     stripeCheckoutSessionId: row.stripeCheckoutSessionId ?? null,
     checkoutUrl: row.checkoutUrl ?? null,
@@ -67,6 +69,9 @@ function sanitizeUpgradePayload(
         label: String(item.label ?? "").trim(),
         quantity: Number(item.quantity),
         unitAmountPence: Number(item.unitAmountPence),
+        ...(item.billingInterval === "month" || item.billingInterval === "once"
+          ? { billingInterval: item.billingInterval }
+          : {}),
       }))
     : undefined;
   return {
