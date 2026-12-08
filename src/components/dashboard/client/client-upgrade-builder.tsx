@@ -8,24 +8,17 @@ import {
   Minus,
   Plus,
   Send,
-  TrendingUp,
   Users,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
-import {
-  PortalSectionHeader,
-} from "@/components/dashboard/portal/portal-ui";
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@/components/ui/tabs";
 import {
   portalBadgeClass,
   portalPanelClass,
@@ -40,27 +33,14 @@ import {
   computeLineItems,
   computePendingChanges,
   createEmptyUpgradeDraft,
-  getCustomVersionPlaceholder,
   sumLineItems,
-  type ClientEntitlementAssessment,
   type ClientUpgradeDraft,
   type ClientUpgradePricing,
 } from "@/lib/client/upgrade-bundle";
-import { CUSTOM_ASSESSMENT_VERSION } from "@/lib/client/entitlements";
+import { BILLING_CYCLE_PRO_RATA_HINT } from "@/lib/stripe/subscription-checkout";
 import { formatMoney } from "@/lib/money";
 import type { ClientEntitlements } from "@/hooks/use-client-portal";
 import { cn } from "@/lib/utils";
-
-function compareVersions(a: string, b: string) {
-  const left = a.split(".").map((part) => Number.parseInt(part, 10) || 0);
-  const right = b.split(".").map((part) => Number.parseInt(part, 10) || 0);
-  const length = Math.max(left.length, right.length, 3);
-  for (let index = 0; index < length; index += 1) {
-    const diff = (left[index] ?? 0) - (right[index] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
-}
 
 function getActiveDeliveryFeatures(entitlements: ClientEntitlements | null) {
   const fromDelivery = entitlements?.deliveryFeatures ?? {};
@@ -71,31 +51,18 @@ function getActiveDeliveryFeatures(entitlements: ClientEntitlements | null) {
   } satisfies Record<ClientDeliveryFeatureKey, boolean>;
 }
 
-function getVersionAssessments(entitlements: ClientEntitlements | null): ClientEntitlementAssessment[] {
-  const combined = [
-    ...(entitlements?.defaultAssessments ?? []),
-    ...(entitlements?.additionalAssessments ?? []),
-  ];
-
-  if (combined.length > 0) {
-    return combined.map((assessment) => ({
-      slug: assessment.slug,
-      title: assessment.title,
-      maxVersion: assessment.maxVersion,
-      summary: "summary" in assessment ? assessment.summary : null,
-      availableVersions: assessment.availableVersions ?? [],
-      upgradeableVersions: assessment.upgradeableVersions ?? [],
-    }));
-  }
-
-  return (entitlements?.versionUpgradeAssessments ?? []).map((assessment) => ({
-    slug: assessment.slug,
-    title: assessment.title,
-    maxVersion: assessment.maxVersion,
-    summary: assessment.summary,
-    availableVersions: assessment.availableVersions ?? [],
-    upgradeableVersions: assessment.upgradeableVersions ?? [],
-  }));
+function AssessmentTierBadge({ tier }: { tier: "core" | "premium" }) {
+  return (
+    <Badge
+      variant="outline"
+      className={cn(
+        "shrink-0 rounded-md text-[10px] font-semibold uppercase tracking-wide",
+        tier === "premium" ? portalBadgeClass : "text-muted-foreground"
+      )}
+    >
+      {tier === "premium" ? "Premium" : "Core"}
+    </Badge>
+  );
 }
 
 export function ClientUpgradeBuilder({
@@ -111,13 +78,31 @@ export function ClientUpgradeBuilder({
 }) {
   const currentSeats = entitlements?.contract?.seatCount ?? 0;
   const activeDeliveryFeatures = getActiveDeliveryFeatures(entitlements);
-  const versionAssessments = useMemo(() => getVersionAssessments(entitlements), [entitlements]);
+  const requestableDeliveryFeatures = useMemo(
+    () => CLIENT_DELIVERY_FEATURES.filter((feature) => !activeDeliveryFeatures[feature.key]),
+    [activeDeliveryFeatures]
+  );
+  const showDeliverySection = requestableDeliveryFeatures.length > 0;
+  const activatedAssessments = useMemo(() => {
+    const core = (entitlements?.defaultAssessments ?? []).map((assessment) => ({
+      slug: assessment.slug,
+      title: assessment.title,
+      tier: "core" as const,
+    }));
+    const premium = (entitlements?.additionalAssessments ?? []).map((assessment) => ({
+      slug: assessment.slug,
+      title: assessment.title,
+      tier: "premium" as const,
+    }));
+    return [...core, ...premium];
+  }, [entitlements?.additionalAssessments, entitlements?.defaultAssessments]);
   const requestableAssessments = entitlements?.requestableAssessments ?? [];
 
   const [draft, setDraft] = useState<ClientUpgradeDraft>(() => createEmptyUpgradeDraft(currentSeats));
   const [pricing, setPricing] = useState<ClientUpgradePricing | null>(null);
   const [pricingLoading, setPricingLoading] = useState(true);
   const [fieldError, setFieldError] = useState<string | null>(null);
+  const [assessmentTab, setAssessmentTab] = useState("activated");
 
   useEffect(() => {
     setDraft(createEmptyUpgradeDraft(currentSeats));
@@ -151,9 +136,8 @@ export function ClientUpgradeBuilder({
         draft,
         currentSeats,
         activeDeliveryFeatures,
-        assessments: versionAssessments,
       }),
-    [draft, currentSeats, activeDeliveryFeatures, versionAssessments]
+    [draft, currentSeats, activeDeliveryFeatures]
   );
 
   const bundleItems = useMemo(
@@ -162,19 +146,28 @@ export function ClientUpgradeBuilder({
         draft,
         currentSeats,
         activeDeliveryFeatures,
-        assessments: versionAssessments,
       }),
-    [draft, currentSeats, activeDeliveryFeatures, versionAssessments]
+    [draft, currentSeats, activeDeliveryFeatures]
   );
 
+  const discountPercent = entitlements?.contract?.founderDiscountPercent ?? undefined;
+
   const lineItems = useMemo(
-    () => (pricing ? computeLineItems(bundleItems, pricing) : []),
-    [bundleItems, pricing]
+    () => (pricing ? computeLineItems(bundleItems, pricing, discountPercent) : []),
+    [bundleItems, pricing, discountPercent]
   );
 
   const estimatedTotal = useMemo(() => sumLineItems(lineItems), [lineItems]);
-
-  const usingCustomAssessment = requestableAssessments.length === 0;
+  const monthlyRecurringTotal = useMemo(
+    () =>
+      sumLineItems(lineItems.filter((item) => item.billingInterval === "month")),
+    [lineItems]
+  );
+  const oneTimeTotal = useMemo(
+    () =>
+      sumLineItems(lineItems.filter((item) => item.billingInterval !== "month")),
+    [lineItems]
+  );
 
   const updateDraft = (patch: Partial<ClientUpgradeDraft>) => {
     setDraft((current) => ({ ...current, ...patch }));
@@ -191,26 +184,35 @@ export function ClientUpgradeBuilder({
     }));
   };
 
+  const toggleQueuedAssessment = (slug: string, label: string) => {
+    setDraft((current) => {
+      const alreadyQueued = current.queuedAddonAssessments.some(
+        (assessment) => assessment.slug === slug
+      );
+      if (alreadyQueued) {
+        return {
+          ...current,
+          queuedAddonAssessments: current.queuedAddonAssessments.filter(
+            (assessment) => assessment.slug !== slug
+          ),
+        };
+      }
+      return {
+        ...current,
+        queuedAddonAssessments: [
+          ...current.queuedAddonAssessments,
+          { slug, label },
+        ],
+      };
+    });
+  };
+
   const handleSubmit = async () => {
     setFieldError(null);
 
     if (bundleItems.length === 0) {
       setFieldError("Add at least one change to your upgrade request.");
       return;
-    }
-
-    if (draft.addonAssessmentSlug && draft.addonNotes.trim().length < 20) {
-      setFieldError("Explain why you need the add-on assessment (at least 20 characters).");
-      return;
-    }
-
-    for (const assessment of versionAssessments) {
-      if (draft.assessmentVersions[assessment.slug] !== CUSTOM_ASSESSMENT_VERSION) continue;
-      const brief = draft.customVersionNotes[assessment.slug]?.trim() ?? "";
-      if (brief.length > 0 && brief.length < 20) {
-        setFieldError(`Describe your custom ${assessment.title} content pack (at least 20 characters).`);
-        return;
-      }
     }
 
     try {
@@ -220,9 +222,7 @@ export function ClientUpgradeBuilder({
           draft,
           currentSeats,
           activeDeliveryFeatures,
-          assessments: versionAssessments,
         }),
-        notes: draft.notes.trim() || undefined,
         lineItems: lineItems.length > 0 ? lineItems : undefined,
       });
       setDraft(createEmptyUpgradeDraft(currentSeats));
@@ -232,31 +232,23 @@ export function ClientUpgradeBuilder({
   };
 
   return (
-    <div className="space-y-5">
-      <PortalSectionHeader
-        eyebrow="Request an upgrade"
-        title="Build your upgrade"
-        description={
-          canRequestUpgrades
-            ? "Stage seats, delivery methods, assessment versions, and add-ons in one billing request."
-            : "Upgrade requests will be available once your organisation has a contract on file."
-        }
-      />
-
+    <div className="space-y-6">
       {!canRequestUpgrades ? (
-        <p className="rounded-xl border border-border/60 bg-muted/20 px-4 py-3 text-sm text-muted-foreground dark:border-white/5">
+        <p className="rounded-xl border border-border/60 bg-muted/20 px-4 py-3 text-sm text-muted-foreground">
           Contact CTRL support if you need help setting up your initial contract.
         </p>
       ) : null}
 
       <div className={cn("space-y-5", !canRequestUpgrades && "pointer-events-none opacity-60")}>
-        <div className="grid gap-4 md:grid-cols-2">
-        <section className={cn(portalPanelClass, "space-y-3 p-4")}>
+        <section className="space-y-3 border-b border-border/60 pb-5">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             <Users className="h-4 w-4" aria-hidden="true" />
             Hiring manager seats
           </div>
-          <div className="flex items-center gap-3">
+          <p className="text-sm text-muted-foreground">
+            One-off unlocks. Increase capacity here — seats are not reduced through this portal.
+          </p>
+          <div className="flex max-w-sm items-center gap-3">
             <Button
               type="button"
               size="icon"
@@ -295,30 +287,32 @@ export function ClientUpgradeBuilder({
           </div>
           <p className="text-xs text-muted-foreground">
             Current allocation: {currentSeats} seat{currentSeats === 1 ? "" : "s"}
-            {draft.requestedSeats <= currentSeats ? " · no seat change staged" : ""}
+            {draft.requestedSeats <= currentSeats
+              ? " · no seat change"
+              : ` · +${draft.requestedSeats - currentSeats} queued`}
           </p>
         </section>
 
-        <section className={cn(portalPanelClass, "space-y-3 p-4")}>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            <TrendingUp className="h-4 w-4" aria-hidden="true" />
-            Delivery methods
-          </div>
-          <ul className="space-y-2">
-            {CLIENT_DELIVERY_FEATURES.map((feature) => {
-              const active = activeDeliveryFeatures[feature.key];
-              const queued = draft.deliveryFeatures[feature.key];
-              return (
-                <li key={feature.key} className="flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-semibold text-foreground">{feature.label}</p>
-                    <p className="text-xs text-muted-foreground">{feature.group}</p>
-                  </div>
-                  {active ? (
-                    <Badge variant="outline" className={cn("rounded-lg text-[10px] font-semibold", portalBadgeClass)}>
-                      Active
-                    </Badge>
-                  ) : (
+        {showDeliverySection ? (
+          <section className="space-y-3 border-b border-border/60 pb-5">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Delivery methods
+            </div>
+            <ul className="space-y-2">
+              {requestableDeliveryFeatures.map((feature) => {
+                const queued = draft.deliveryFeatures[feature.key];
+                return (
+                  <li
+                    key={feature.key}
+                    className={cn(
+                      portalPanelClass,
+                      "flex items-center justify-between gap-3 px-3 py-3"
+                    )}
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-foreground">{feature.label}</p>
+                      <p className="text-xs text-muted-foreground">{feature.group}</p>
+                    </div>
                     <Button
                       type="button"
                       size="sm"
@@ -328,201 +322,118 @@ export function ClientUpgradeBuilder({
                     >
                       {queued ? "Queued" : "Add"}
                     </Button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-        </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ) : null}
 
-        <section className={cn(portalPanelClass, "space-y-4 p-4")}>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            <TrendingUp className="h-4 w-4" aria-hidden="true" />
-            Assessment versions
-          </div>
-          <div className="grid gap-4 md:grid-cols-2">
-            {versionAssessments.map((assessment) => {
-              const options =
-                (assessment.upgradeableVersions?.length ?? 0) > 0
-                  ? assessment.upgradeableVersions ?? []
-                  : (assessment.availableVersions ?? []).filter(
-                      (option) => compareVersions(option.version, assessment.maxVersion) > 0
-                    );
-              const selected =
-                draft.assessmentVersions[assessment.slug] ?? assessment.maxVersion;
-              const isCustom = selected === CUSTOM_ASSESSMENT_VERSION;
-
-              return (
-                <div key={assessment.slug} className="rounded-xl border border-border/50 p-4 dark:border-white/5">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-semibold text-foreground">{assessment.title}</p>
-                      <p className="text-xs text-muted-foreground">Current access: up to v{assessment.maxVersion}</p>
-                    </div>
-                    {options.length === 0 && !isCustom ? (
-                      <Badge variant="outline" className="rounded-lg text-[10px] font-semibold">
-                        Custom pack available
-                      </Badge>
-                    ) : null}
-                  </div>
-                  <div className="mt-3 space-y-2">
-                    <Label className="text-xs text-muted-foreground">Requested access</Label>
-                    <Select
-                      value={selected}
-                      onValueChange={(value) => {
-                        setDraft((current) => ({
-                          ...current,
-                          assessmentVersions: {
-                            ...current.assessmentVersions,
-                            [assessment.slug]: value,
-                          },
-                        }));
-                      }}
-                    >
-                      <SelectTrigger className="rounded-xl">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={assessment.maxVersion}>
-                          Keep v{assessment.maxVersion} (no change)
-                        </SelectItem>
-                        {options.map((option) => (
-                          <SelectItem key={option.version} value={option.version}>
-                            Up to v{option.version}
-                            {option.title ? ` · ${option.title}` : ""}
-                          </SelectItem>
-                        ))}
-                        <SelectItem value={CUSTOM_ASSESSMENT_VERSION}>
-                          Custom content pack
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  {isCustom ? (
-                    <div className="mt-3 space-y-2">
-                      <Label htmlFor={`custom-version-${assessment.slug}`} className="text-xs">
-                        Custom content brief
-                      </Label>
-                      <Textarea
-                        id={`custom-version-${assessment.slug}`}
-                        value={draft.customVersionNotes[assessment.slug] ?? ""}
-                        onChange={(event) =>
-                          setDraft((current) => ({
-                            ...current,
-                            customVersionNotes: {
-                              ...current.customVersionNotes,
-                              [assessment.slug]: event.target.value,
-                            },
-                          }))
-                        }
-                        placeholder={getCustomVersionPlaceholder(assessment.slug)}
-                        rows={3}
-                        className="resize-none rounded-xl text-sm"
-                      />
-                      <p className="text-[11px] text-muted-foreground">
-                        For example: bespoke typing passages, a tailored PJA/SJA scenario pack, or organisation-specific wording.
-                      </p>
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        <section className={cn(portalPanelClass, "space-y-3 p-4")}>
+        <section className="space-y-4 border-b border-border/60 pb-5">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             <BookOpenCheck className="h-4 w-4" aria-hidden="true" />
-            Add-on assessment
+            Assessments
           </div>
-          {usingCustomAssessment ? (
-            <div className="space-y-2">
-              <Label htmlFor="custom-addon-name">Assessment to add</Label>
-              <Input
-                id="custom-addon-name"
-                value={draft.customAddonName}
-                onChange={(event) =>
-                  updateDraft({
-                    customAddonName: event.target.value,
-                    addonAssessmentSlug: event.target.value.trim() ? "custom-request" : null,
-                    addonAssessmentLabel: event.target.value.trim() || null,
-                  })
-                }
-                placeholder="Name of the assessment you want to add"
-                className="rounded-xl"
-              />
-            </div>
-          ) : (
-            <div className="space-y-2">
-              <Label>Add-on assessment</Label>
-              <Select
-                value={draft.addonAssessmentSlug ?? "none"}
-                onValueChange={(value) => {
-                  if (value === "none") {
-                    updateDraft({
-                      addonAssessmentSlug: null,
-                      addonAssessmentLabel: null,
-                      addonNotes: "",
-                    });
-                    return;
-                  }
-                  const match = requestableAssessments.find((assessment) => assessment.slug === value);
-                  updateDraft({
-                    addonAssessmentSlug: value,
-                    addonAssessmentLabel: match?.title ?? value,
-                  });
-                }}
-              >
-                <SelectTrigger className="rounded-xl">
-                  <SelectValue placeholder="Optional add-on" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">None</SelectItem>
-                  {requestableAssessments.map((assessment) => (
-                    <SelectItem key={assessment.slug} value={assessment.slug}>
-                      {assessment.title}
-                    </SelectItem>
+
+          <Tabs value={assessmentTab} onValueChange={setAssessmentTab}>
+            <TabsList className="h-9 w-full justify-start rounded-xl bg-muted/50 p-1 sm:w-auto">
+              <TabsTrigger value="activated" className="rounded-lg px-3 text-xs">
+                Activated ({activatedAssessments.length})
+              </TabsTrigger>
+              <TabsTrigger value="unactivated" className="rounded-lg px-3 text-xs">
+                Unactivated ({requestableAssessments.length})
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="activated" className="mt-4 space-y-2">
+              {activatedAssessments.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-border/60 p-4 text-center text-xs text-muted-foreground">
+                  No activated assessments yet.
+                </p>
+              ) : (
+                <ul className="grid gap-2 sm:grid-cols-2">
+                  {activatedAssessments.map((assessment) => (
+                    <li
+                      key={assessment.slug}
+                      className={cn(
+                        portalPanelClass,
+                        "flex items-center justify-between gap-3 px-3 py-3"
+                      )}
+                    >
+                      <p className="text-sm font-semibold text-foreground">
+                        {assessment.title}
+                      </p>
+                      <AssessmentTierBadge tier={assessment.tier} />
+                    </li>
                   ))}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
+                </ul>
+              )}
+            </TabsContent>
 
-          {(draft.addonAssessmentSlug || draft.customAddonName.trim()) ? (
-            <div className="space-y-2">
-              <Label htmlFor="addon-notes">Why do you need this assessment?</Label>
-              <Textarea
-                id="addon-notes"
-                value={draft.addonNotes}
-                onChange={(event) => updateDraft({ addonNotes: event.target.value })}
-                placeholder="Describe the role, campaign, or business need (min. 20 characters)"
-                rows={3}
-                className="resize-none rounded-xl"
-              />
-            </div>
-          ) : null}
+            <TabsContent value="unactivated" className="mt-4 space-y-2">
+              {requestableAssessments.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-border/60 p-4 text-center text-xs text-muted-foreground">
+                  All premium assessments are already activated on this account.
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {requestableAssessments.map((assessment) => {
+                    const queued = draft.queuedAddonAssessments.some(
+                      (item) => item.slug === assessment.slug
+                    );
+                    return (
+                      <li
+                        key={assessment.slug}
+                        className={cn(
+                          portalPanelClass,
+                          "flex items-center justify-between gap-3 px-3 py-3"
+                        )}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-semibold text-foreground">
+                              {assessment.title}
+                            </p>
+                            <AssessmentTierBadge tier="premium" />
+                          </div>
+                          {assessment.summary ? (
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              {assessment.summary}
+                            </p>
+                          ) : null}
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={queued ? "default" : "outline"}
+                          className="shrink-0 rounded-xl"
+                          onClick={() =>
+                            toggleQueuedAssessment(assessment.slug, assessment.title)
+                          }
+                        >
+                          {queued ? "Queued" : "Add"}
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </TabsContent>
+          </Tabs>
         </section>
 
-        <section className={cn(portalPanelClass, "space-y-3 p-4")}>
-          <Label htmlFor="upgrade-notes">Additional context (optional)</Label>
-          <Textarea
-            id="upgrade-notes"
-            value={draft.notes}
-            onChange={(event) => updateDraft({ notes: event.target.value })}
-            placeholder="Timeline, rollout plans, or commercial context"
-            rows={3}
-            className="resize-none rounded-xl"
-          />
-        </section>
-
-        <section className={cn(portalPanelClass, "space-y-4 p-4")}>
+        <section className="space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-sm font-semibold text-foreground">Pending changes</p>
-              <p className="text-xs text-muted-foreground">Review before submitting one billing request.</p>
+              <p className="text-xs text-muted-foreground">
+                Review before submitting one billing request.
+              </p>
             </div>
-            <Badge variant="outline" className={cn("rounded-lg text-[10px] font-semibold", portalBadgeClass)}>
+            <Badge
+              variant="outline"
+              className={cn("rounded-lg text-[10px] font-semibold", portalBadgeClass)}
+            >
               {pendingChanges.length} change{pendingChanges.length === 1 ? "" : "s"}
             </Badge>
           </div>
@@ -536,7 +447,10 @@ export function ClientUpgradeBuilder({
               {pendingChanges.map((change) => (
                 <li
                   key={change}
-                  className={cn(portalPanelClass, "flex items-center gap-3 px-3 py-2 text-xs font-medium text-foreground")}
+                  className={cn(
+                    portalPanelClass,
+                    "flex items-center gap-3 px-3 py-2 text-xs font-medium text-foreground"
+                  )}
                 >
                   <CheckCircle2 className="h-4 w-4 shrink-0 text-primary" />
                   {change}
@@ -546,26 +460,72 @@ export function ClientUpgradeBuilder({
           )}
 
           {lineItems.length > 0 ? (
-            <div className="space-y-2 border-t border-border/50 pt-4 dark:border-white/5">
+            <div className="space-y-2 border-t border-border/50 pt-4">
+              {discountPercent ? (
+                <div className="mb-3 rounded-lg bg-success/10 px-3 py-2 text-xs font-medium text-success">
+                  Founder loyalty benefit: {discountPercent}% discount applied to all
+                  upgrades.
+                </div>
+              ) : null}
               <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 Estimated cost
               </p>
               <ul className="space-y-2">
                 {lineItems.map((item) => (
-                  <li key={item.label} className="flex items-center justify-between gap-3 text-xs">
+                  <li
+                    key={item.label}
+                    className="flex items-center justify-between gap-3 text-xs"
+                  >
                     <span className="text-muted-foreground">
                       {item.label} × {item.quantity}
+                      {item.billingInterval === "month" ? " / month" : ""}
                     </span>
                     <span className="font-semibold text-foreground">
-                      {formatMoney(item.quantity * item.unitAmountPence, pricing?.currency ?? "gbp")}
+                      {formatMoney(
+                        item.quantity * item.unitAmountPence,
+                        pricing?.currency ?? "gbp"
+                      )}
+                      {item.billingInterval === "month" ? "/mo" : ""}
                     </span>
                   </li>
                 ))}
               </ul>
-              <div className="flex items-center justify-between gap-3 border-t border-border/50 pt-3 text-sm font-semibold dark:border-white/5">
-                <span>Total</span>
-                <span>{formatMoney(estimatedTotal, pricing?.currency ?? "gbp")}</span>
+              {monthlyRecurringTotal > 0 && oneTimeTotal > 0 ? (
+                <div className="space-y-2 border-t border-border/50 pt-3 text-sm">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-muted-foreground">
+                      Monthly recurring (Direct Debit)
+                    </span>
+                    <span className="font-semibold text-foreground">
+                      {formatMoney(monthlyRecurringTotal, pricing?.currency ?? "gbp")}
+                      /mo
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-muted-foreground">One-time due on first invoice</span>
+                    <span className="font-semibold text-foreground">
+                      {formatMoney(oneTimeTotal, pricing?.currency ?? "gbp")}
+                    </span>
+                  </div>
+                </div>
+              ) : null}
+              <div className="flex items-center justify-between gap-3 border-t border-border/50 pt-3 text-sm font-semibold">
+                <span>
+                  {monthlyRecurringTotal > 0 && oneTimeTotal === 0
+                    ? "Monthly total"
+                    : "Total"}
+                </span>
+                <span>
+                  {formatMoney(estimatedTotal, pricing?.currency ?? "gbp")}
+                  {monthlyRecurringTotal > 0 && oneTimeTotal === 0 ? "/mo" : ""}
+                </span>
               </div>
+              {monthlyRecurringTotal > 0 ? (
+                <p className="text-[11px] text-muted-foreground">
+                  {BILLING_CYCLE_PRO_RATA_HINT} Stripe Checkout shows the exact amount due
+                  today.
+                </p>
+              ) : null}
             </div>
           ) : pricingLoading ? (
             <p className="text-xs text-muted-foreground">Loading indicative pricing…</p>
@@ -589,7 +549,10 @@ export function ClientUpgradeBuilder({
           >
             {submitting ? (
               <>
-                <Loader2 className="mr-2 h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+                <Loader2
+                  className="mr-2 h-4 w-4 motion-safe:animate-spin"
+                  aria-hidden="true"
+                />
                 Submitting request…
               </>
             ) : (

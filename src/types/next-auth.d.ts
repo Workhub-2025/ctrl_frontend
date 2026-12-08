@@ -4,9 +4,10 @@ import { JWT, DefaultJWT } from 'next-auth/jwt';
 declare module 'next-auth' {
     interface Session {
         user: {
-            id: number;
+            id: string | number;
             role?: string;
-            jwt?: string; // server-only in NextAuth JWT cookie; not exposed via /api/auth/session
+            authProvider?: 'firebase';
+            firebaseUid?: string;
             firstName?: string;
             lastName?: string;
             organization?: string;
@@ -17,12 +18,14 @@ declare module 'next-auth' {
             };
             agreeToTerms?: boolean;
             agreeToDataPrivacyPolicy?: boolean;
+            totpEnabled?: boolean;
         } & DefaultSession['user'];
     }
 
     interface User extends DefaultUser {
         role?: string;
-        jwt?: string;
+        authProvider?: 'firebase';
+        firebaseUid?: string;
         firstName?: string;
         lastName?: string;
         organization?: string;
@@ -33,13 +36,15 @@ declare module 'next-auth' {
         };
         agreeToTerms?: boolean;
         agreeToDataPrivacyPolicy?: boolean;
+        totpEnabled?: boolean;
     }
 }
 
 declare module 'next-auth/jwt' {
     interface JWT extends DefaultJWT {
         role?: string;
-        jwt?: string;
+        authProvider?: 'firebase';
+        firebaseUid?: string;
         firstName?: string;
         lastName?: string;
         organization?: string;
@@ -50,6 +55,7 @@ declare module 'next-auth/jwt' {
         };
         agreeToTerms?: boolean;
         agreeToDataPrivacyPolicy?: boolean;
+        totpEnabled?: boolean;
         lastActivity?: number;
         expired?: boolean;
     }

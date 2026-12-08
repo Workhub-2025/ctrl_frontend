@@ -1,222 +1,133 @@
-# ctrl_frontend
+# CTRL FrontEnd
 
-Next.js 15 frontend for the **CTRL Assessment Platform**. Provides the candidate assessment experience, hiring-manager and client portals, admin tooling, and the authentication layer connecting to `ctrl_backend` (Strapi v5).
+Next.js 15 application and BFF for the CTRL Assessment Platform: public/legal pages, authentication, four role portals, Stripe coordination and the v2 candidate assessment experience.
 
-**Tech stack:** Next.js 15 (App Router) · TypeScript · Tailwind CSS · shadcn/ui · NextAuth.js v4 · `@strapi/client` · Firebase (media) · Genkit AI · Stripe (billing)
+**Audited base:** `e7070c0` on `codex/ctrl-mihir-dev` (2026-07-23)
+**Important:** the current worktree contains untracked parallel/legacy assessment prototypes. Canonical typechecking excludes those explicit drafts without deleting them, and CI rejects tracked duplicate-suffixed source files.
 
----
+## Stack
 
-## Project structure
+Next.js App Router · React 18 · TypeScript · Tailwind CSS · Radix/shadcn · NextAuth v4 · Zustand · Stripe · Vitest · Playwright
 
-```
+## Current architecture
+
+```text
 src/
-├── app/                    # Next.js App Router pages and API routes
-│   ├── api/
-│   │   ├── assessment/     # Assessment submission endpoints
-│   │   ├── auth/           # JSON login/logout/register + NextAuth handler
-│   │   ├── strapi-proxy/   # Browser → Strapi BFF (JWT never in client session)
-│   │   └── client/         # Client billing, entitlements, upgrades
-│   ├── assessment/         # Candidate assessment screens
+├── app/
+│   ├── api/                         # Browser-facing BFF
+│   ├── assessment/[slug]/           # Canonical v2 candidate route
 │   ├── candidate-dashboard/
 │   ├── hiring-manager-dashboard/
 │   ├── client-dashboard/
-│   ├── auth/               # Login / register pages
-│   ├── profile/            # Shared profile (PortalMinimalShell)
-│   ├── results/            # Post-assessment confirmation (PortalMinimalShell)
 │   └── admin/
-├── components/
-│   └── dashboard/portal/   # Shared portal shell, tokens, UI primitives
-├── hooks/                  # React hooks (use-auth, accessibility, etc.)
-├── lib/
-│   ├── auth/               # NextAuth, credential-auth, strapi-jwt, session-config
-│   ├── fetch-client.ts     # Browser → BFF; server → Strapi with server JWT
-│   ├── security/           # Rate limits, CSP, origin guard, audit log, lockout
-│   └── stripe/             # Checkout + webhook fulfillment
-├── services/               # Domain service classes
-├── store/                  # Zustand stores
-└── middleware.ts           # Route protection (NextAuth withAuth)
+├── assessment-modules/              # Active v2 renderers and generated registry
+├── assessments/plugins/             # Display/report compatibility metadata
+├── components/dashboard/            # Shared portal shell + role UI
+├── lib/                              # Auth, runtime client, billing, security, domain helpers
+├── services/                         # BFF/domain adapters
+├── store/                            # Zustand stores
+└── middleware.ts                     # API/page guards, role routing, mutation security
 ```
 
----
+## Roles
 
-## Auth & roles
-
-Authentication uses **NextAuth.js v4** against Strapi `users-permissions`, with a **JSON login path** as the primary client flow.
-
-| Role | Dashboard | Can do |
-|---|---|---|
-| `candidate` | `/candidate-dashboard` | Take assessments, view own progress |
-| `hiring_manager` | `/hiring-manager-dashboard` | Review campaigns, candidates, reports |
-| `client` | `/client-dashboard` | Company entitlements, billing, HM management |
-| `admin` | `/admin` | Full admin panel access |
-
-### Session model
-
-- **Browser session** exposes user id, email, name, and role — **not** the Strapi JWT.
-- **Server routes** read the Strapi JWT from the encrypted NextAuth token via `getServerStrapiJwt(request)`.
-- **Browser → Strapi** calls go through `/api/strapi-proxy/[...path]` with an httpOnly session cookie.
-
-Active login flow:
-
-```ts
-// hooks/use-auth.ts → POST /api/auth/login (Accept: application/json)
-// Returns { data: { user, redirectPath } } and sets the session cookie.
-```
-
-Shared credential validation lives in `lib/auth/credential-auth.ts` (used by both the JSON login route and NextAuth `authorize()`).
-
----
-
-## Key patterns
-
-### Server-side Strapi access
-
-```ts
-import { getServerStrapiJwt } from '@/lib/auth/strapi-jwt';
-
-export async function GET(request: NextRequest) {
-  const session = await getServerSession(authOptions);
-  const strapiJwt = await getServerStrapiJwt(request);
-
-  if (!session?.user?.id || !strapiJwt) {
-    return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
-  }
-
-  const response = await fetch(`${strapiBaseUrl}/client/entitlements`, {
-    headers: { Authorization: `Bearer ${strapiJwt}` },
-  });
-}
-```
-
-### Browser-side Strapi access
-
-```ts
-import { fetchClient } from '@/lib/fetch-client';
-
-// Routes through /api/strapi-proxy — allowed paths are whitelisted in the proxy route.
-const data = await fetchClient('/support-tickets', { method: 'GET' });
-```
-
-### Admin / bootstrap Strapi client
-
-```ts
-import { getStrapiClient } from '@/lib/strapi';
-
-// Server-only API token (no user context)
-const client = getStrapiClient();
-```
-
-`STRAPI_API_URL` is server-side; `NEXT_PUBLIC_STRAPI_API_URL` is the browser-reachable Strapi `/api` base (include `/api` in the value).
-
-### Portal UI
-
-Shared design tokens live in `components/dashboard/portal/portal-design-tokens.ts`. Each role portal uses `PortalShell`; standalone pages (`/profile`, `/results`) use `PortalMinimalShell`.
-
-### Security helpers
-
-```ts
-import { rejectCrossOriginRequest } from '@/lib/security/origin-guard';
-import { applyRateLimit } from '@/lib/security/api-rate-limit';
-import { recordLoginFailure, clearLoginFailures } from '@/lib/security/login-attempt-guard';
-```
-
-Production CSP is built in `lib/security/content-security-policy.ts` and applied via `next.config.ts` headers.
-
-### strapi-proxy BFF
-
-Browser-authenticated Strapi calls use `/api/strapi-proxy/[...path]` with a path whitelist, per-IP rate limiting, origin checks on writes, and a 2MB body limit. See `CTRL/System-Security-Integrity.md`.
-
----
-
-## Environment variables
-
-Copy `.env.example` to `.env.local`. Never commit `.env.local`.
-
-> **`NEXT_PUBLIC_`** exposes a variable to browser bundles. API tokens and secrets must **never** use this prefix.
-
-### NextAuth (Vercel / FrontEnd)
-
-| Variable | Required | Description |
-|---|---|---|
-| `NEXTAUTH_URL` | ✅ | Canonical app origin (must match browser URL in production) |
-| `NEXTAUTH_SECRET` | ✅ | NextAuth cookie signing key (`openssl rand -base64 32`) |
-| `UPSTASH_REDIS_REST_URL` | Prod recommended | Shared login lockout, rate limits, audit persistence |
-| `UPSTASH_REDIS_REST_TOKEN` | Prod recommended | Pair with `UPSTASH_REDIS_REST_URL` |
-| `SESSION_IDLE_MAX_AGE_SECONDS` | Optional | Default 7-day idle timeout |
-
-`JWT_SECRET` and `CSRF_SECRET` are **Strapi-only** (`ctrl_backend` `.env`) — do not set on Vercel.
-
-### Strapi backend
-
-| Variable | Side | Required | Description |
-|---|---|---|---|
-| `STRAPI_API_URL` | Server only | ✅ | Internal Strapi API base including `/api` |
-| `NEXT_PUBLIC_STRAPI_API_URL` | Browser + server | ✅ | Public Strapi API URL reachable from users' browsers |
-
-### Strapi API tokens (server-only)
-
-Generate in **Strapi Admin → Settings → API Tokens**.
-
-| Variable | Description |
+| Role | Primary route |
 |---|---|
-| `STRAPI_API_FULL_ACCESS_TOKEN` | Admin/bootstrap operations via `getStrapiClient()` |
-| `STRAPI_API_READONLY_TOKEN` | Read-only fallback for assessment content services |
+| Candidate | `/candidate-dashboard` |
+| Hiring manager | `/hiring-manager-dashboard` |
+| Client | `/client-dashboard` |
+| Admin/scoped admin | `/admin` |
 
-### Stripe (client billing)
+## Authentication
 
-| Variable | Description |
+Firebase is the only supported authentication path. Product data is Cloud SQL
+behind the private domain API:
+
+- The Firebase browser SDK signs users in,
+  exchanges the short-lived ID token through
+  `POST /api/auth/firebase/session`, and writes an opaque Firebase session plus
+  a UI-only NextAuth projection as `httpOnly` cookies.
+- The Vercel BFF invokes the private domain API through Vercel OIDC →
+  Google Workload Identity Federation. It stores no Google service-account key.
+- Active handlers use `requireFirebaseSession()`.
+- Pre-provisioned identities receive only the opaque Firebase cookie. They
+  complete `/auth/bootstrap` or `/auth/accept-invitation`; the UI session
+  projection is created only after `/v1/me` becomes authoritative.
+- Firebase TOTP enrollment forces a fresh MFA sign-in before administrator
+  bootstrap so the session contains a genuine second-factor claim.
+- There is no CMS proxy, health, or debug login route. The migration gate
+  fails if those paths are reintroduced.
+- Default session lifetime is 12 hours absolute and 30 minutes idle.
+- Middleware guards role portals and BFF namespaces, rejects cross-origin mutations, applies a payload ceiling/rate limit and adds the production CSP nonce.
+
+## Active assessment runtime
+
+The candidate path is:
+
+`/assessment/[slug]` → `src/assessment-modules/registry.generated.ts` → module readiness/live renderer → `/api/assessment-runtime/*`.
+
+Runtime operations:
+
+| Operation | BFF |
 |---|---|
-| `STRIPE_SECRET_KEY` | Server-side Stripe API |
-| `STRIPE_WEBHOOK_SECRET` | Webhook signature verification |
-| `BILLING_INTERNAL_SECRET` | Shared secret for Strapi internal fulfill endpoint |
+| Readiness | `GET /api/assessment-runtime/readiness` |
+| Start | `POST /api/assessment-runtime/start` |
+| Status | `GET /api/assessment-runtime/attempts/:id/status` |
+| Heartbeat | `POST /api/assessment-runtime/attempts/:id/heartbeat` |
+| Progress | `PATCH /api/assessment-runtime/attempts/:id/progress` |
+| Integrity event | `POST /api/assessment-runtime/attempts/:id/events` |
+| Submit | `POST /api/assessment-runtime/attempts/:id/submit` |
+| Restart | `POST /api/assessment-runtime/attempts/:id/restart` |
+| Media | `GET /api/assessment-runtime/media/:mediaId` |
 
-### Deployment flags
+Five v2 renderers are registered: Call Simulation, Prioritisation, Short-Term Memory, Situational Judgement and Typing.
 
-| Variable | Description |
-|---|---|
-| `CLOUDFLARE_PAGES` | `"true"` → static export + unoptimized images |
+The old `/api/assessment/[slug]/submit` and `/api/assessment/attempt/progress` handlers do not exist in the tracked runtime. Do not build new work on untracked alternate files under `src/components/assessment/*`.
 
----
+## Environment
+
+Copy `.env.example` to `.env.local`. Key server-only variables include:
+
+- `NEXTAUTH_SECRET`, `NEXTAUTH_URL`
+- Firebase public web identifiers
+- `DOMAIN_API_URL` (with `FIREBASE_DOMAIN_API_URL` accepted during cutover), `GOOGLE_WORKLOAD_IDENTITY_PROVIDER`,
+  `GOOGLE_SERVICE_ACCOUNT_EMAIL`
+- `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`
+- `BILLING_INTERNAL_SECRET`
+- `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` in production
+
+Do not expose Google credentials or Firebase session-cookie values through
+`NEXT_PUBLIC_*`. Firebase web-app identifiers are intentionally public and are
+not authorization secrets. Retired CMS variables must not be configured.
+
+The current application requires a server-capable Next.js deployment. Setting `CLOUDFLARE_PAGES=true` forces static export and is incompatible with the BFF/NextAuth route-handler architecture.
 
 ## Local development
 
 ```bash
 npm install
 cp .env.example .env.local
-# Fill NEXTAUTH_SECRET, Strapi URLs/tokens, optional Upstash
-
-npm run dev          # http://localhost:3000 (Turbopack)
-npm run typecheck
-npm run lint
+npm run dev
 ```
 
-Ensure `ctrl_backend` is running (see `ctrl_deploy/` or BackEnd README).
+The private Function and its Vercel WIF trust must be deployed. Local browser
+traffic uses same-origin `/api/*` BFF routes; the retired CMS is not required.
 
----
+## Verification
 
-## Deployment
+GitHub tracks the Vercel deploy tree. Vitest, Playwright, hygiene scripts, and
+GitHub Actions are not on the remote.
 
-| Target | Config | Notes |
-|---|---|---|
-| Cloudflare Pages | `wrangler.toml` | Set `CLOUDFLARE_PAGES=true` — static export, no Node runtime |
-| Firebase App Hosting | `apphosting.yaml` | Standalone Next.js container |
-| Docker | `Dockerfile` | Standalone output |
+```bash
+npm run typecheck
+npm run lint
+npm run build
+```
 
-### Production checklist
+## Documentation
 
-- [ ] `NEXTAUTH_URL` matches the public origin exactly
-- [ ] `NEXTAUTH_SECRET` is a strong random value
-- [ ] `UPSTASH_REDIS_REST_*` configured for lockout + audit persistence
-- [ ] Strapi `JWT_SECRET` + `CSRF_SECRET` on backend only
-- [ ] `STRAPI_API_URL` uses internal hostname; `NEXT_PUBLIC_STRAPI_API_URL` is public
-- [ ] `STRAPI_API_FULL_ACCESS_TOKEN` from production Strapi instance
-- [ ] Stripe keys + `BILLING_INTERNAL_SECRET` aligned between FrontEnd and Strapi
-- [ ] `CLOUDFLARE_PAGES` unset unless targeting static export
-
----
-
-## Related docs
-
-- `CTRL/Auth-Architecture.md` — vault auth architecture
-- `CTRL/Known-Gaps.md` — tracked limitations
-- `CTRL/Deployment-Env.md` — full env matrix
+- `CTRL/01-Platform/Platform-Current-State-2026-07-23.md`
+- `CTRL/01-Platform/Repo-Map.md`
+- `CTRL/04-Assessments/Assessment-Experience-Redesign-Baseline.md`
+- `CTRL/05-Operations/Testing-Quality-Current-State.md`
+- `CTRL/05-Operations/Deployment-Env.md`

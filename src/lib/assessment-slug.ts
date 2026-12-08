@@ -1,10 +1,13 @@
 import { completionLabels } from "@/assessments/plugins/candidate-catalog";
+import {
+  PLATFORM_ASSESSMENT_SLUGS,
+  TIMED_ASSESSMENT_SLUGS,
+  isPlatformAssessmentSlug,
+  type PlatformAssessmentSlug,
+} from "@/lib/assessment-platform-registry";
 
-export type PlatformAssessmentSlug =
-  | "typing"
-  | "situational-judgement"
-  | "prioritisation"
-  | "call-simulation";
+export type { PlatformAssessmentSlug };
+export { PLATFORM_ASSESSMENT_SLUGS, TIMED_ASSESSMENT_SLUGS };
 
 export function normalizeAssessmentSlugInput(value?: string | null): string {
   return (value ?? "")
@@ -31,9 +34,13 @@ export function resolveAssessmentSlug(
   if (normalized.includes("typing")) {
     return "typing";
   }
+  if (normalized.includes("shorttermmemory") || normalized === "stm") {
+    return "short-term-memory";
+  }
 
   if (result?.metrics) {
     const metrics = result.metrics;
+    if (metrics.factRecallAccuracy !== undefined) return "short-term-memory";
     if (metrics.highPriorityAccuracy !== undefined) return "prioritisation";
     if (metrics.correct !== undefined) return "situational-judgement";
     if (metrics.averageWpm !== undefined) return "typing";
@@ -49,13 +56,10 @@ export function normalizeSlug(value?: string | null): string {
   return resolveAssessmentSlug(value) ?? normalizeAssessmentSlugInput(value);
 }
 
-export function isKnownAssessmentSlug(value: string): value is PlatformAssessmentSlug {
-  return (
-    value === "typing"
-    || value === "situational-judgement"
-    || value === "prioritisation"
-    || value === "call-simulation"
-  );
+export function isKnownAssessmentSlug(
+  value: string,
+): value is PlatformAssessmentSlug {
+  return isPlatformAssessmentSlug(value);
 }
 
 export function formatAssessmentSlugLabel(slug: string): string {
@@ -67,10 +71,3 @@ export function formatAssessmentSlugLabel(slug: string): string {
       .join(" ")
   );
 }
-
-export const TIMED_ASSESSMENT_SLUGS: ReadonlySet<string> = new Set([
-  "typing",
-  "situational-judgement",
-  "prioritisation",
-  "call-simulation",
-]);

@@ -1,76 +1,65 @@
 import {
-  CallSimulationTest,
-  PrioritisationTest,
-  SituationalJudgementTest,
-  TypingTest,
-} from "@/components/assessment";
-import type { PlatformAssessmentSlug } from "@/lib/assessment-slug";
-import { CANDIDATE_ASSESSMENT_CATALOG } from "./candidate-catalog";
-import { getAssessmentSubmitUrl } from "./helpers";
-import { CallSimulationReportBreakdown } from "./report/call-simulation-breakdown";
-import { PrioritisationReportBreakdown } from "./report/prioritisation-breakdown";
+  CallSimulationReportBreakdown,
+  PrioritisationReportBreakdown,
+  ShortTermMemoryReportBreakdown,
+  SituationalJudgementReportBreakdown,
+  TypingReportBreakdown,
+} from "./report/lazy-breakdowns";
 import {
   hasCallSimulationReportBreakdown,
   hasPrioritisationReportBreakdown,
+  hasShortTermMemoryReportBreakdown,
   hasSituationalJudgementReportBreakdown,
   hasTypingReportBreakdown,
 } from "./report/shared";
-import { SituationalJudgementReportBreakdown } from "./report/situational-judgement-breakdown";
-import { TypingReportBreakdown } from "./report/typing-breakdown";
-import type { AssessmentUiPlugin } from "./types";
+import { CANDIDATE_ASSESSMENT_CATALOG } from "./candidate-catalog";
+import type { AssessmentReportUiPlugin } from "./types";
 
-const pluginRuntimeBySlug: Record<
-  PlatformAssessmentSlug,
-  Omit<AssessmentUiPlugin, keyof (typeof CANDIDATE_ASSESSMENT_CATALOG)[number]>
-> = {
-  typing: {
-    timed: true,
-    supportsHeartbeat: true,
-    requiresServerInit: true,
-    strapiSessionPath: "/assessment/typing/session",
-    component: TypingTest,
-    shellTitle: "Typing Assessment",
+function requireCatalog(slug: string) {
+  const catalog = CANDIDATE_ASSESSMENT_CATALOG.find((item) => item.slug === slug);
+  if (!catalog) {
+    throw new Error(`Assessment UI plugin metadata missing for ${slug}`);
+  }
+  return catalog;
+}
+
+const plugins: AssessmentReportUiPlugin[] = [
+  {
+    ...requireCatalog("typing"),
+    headlineMetrics: [{key:"wpm",label:"Average speed",suffix:" WPM"}, {key:"accuracy",label:"Accuracy",suffix:"%"}, {key:"stabilityScore",label:"Stability",suffix:"/100"}],
     reportBreakdown: TypingReportBreakdown,
     hasReportBreakdown: hasTypingReportBreakdown,
   },
-  "call-simulation": {
-    timed: true,
-    supportsHeartbeat: true,
-    strapiSessionPath: "/assessment/call-simulation/session",
-    component: CallSimulationTest,
-    shellTitle: "Call Simulation",
-    reportBreakdown: CallSimulationReportBreakdown,
-    hasReportBreakdown: hasCallSimulationReportBreakdown,
-  },
-  "situational-judgement": {
-    timed: true,
-    supportsHeartbeat: true,
-    strapiSessionPath: "/assessment/situational-judgement/session",
-    component: SituationalJudgementTest,
-    shellTitle: "Situational Judgement Assessment",
+  {
+    ...requireCatalog("situational-judgement"),
+    headlineMetrics: [{key:"decisionBand",label:"Decision band"}, {key:"competencyBelowFloorCount",label:"Below minimum"}, {key:"criticalFlagCount",label:"Risk flags"}],
     reportBreakdown: SituationalJudgementReportBreakdown,
     hasReportBreakdown: hasSituationalJudgementReportBreakdown,
   },
-  prioritisation: {
-    timed: true,
-    supportsHeartbeat: true,
-    strapiSessionPath: "/assessment/prioritisation/session",
-    component: PrioritisationTest,
-    shellTitle: "Prioritisation Judgement Assessment",
+  {
+    ...requireCatalog("prioritisation"),
+    headlineMetrics: [{key:"highPriorityAccuracy",label:"High-priority accuracy",suffix:"%"}, {key:"criticalMisprioritisationCount",label:"Critical misprioritisations"}, {key:"rawPoints",label:"Points",maximumKey:"maximumPoints"}],
     reportBreakdown: PrioritisationReportBreakdown,
     hasReportBreakdown: hasPrioritisationReportBreakdown,
   },
-};
+  {
+    ...requireCatalog("short-term-memory"),
+    headlineMetrics: [{key:"factRecallAccuracy",label:"Recall accuracy",suffix:"%"}, {key:"criticalFactAccuracy",label:"Critical facts recalled",suffix:"%"}, {key:"sequenceScore",label:"Sequencing",suffix:"%"}],
+    reportBreakdown: ShortTermMemoryReportBreakdown,
+    hasReportBreakdown: hasShortTermMemoryReportBreakdown,
+  },
+  {
+    ...requireCatalog("call-simulation"),
+    headlineMetrics: [{key:"totalEarnedScore",label:"Marks",maximumKey:"maxScore"}, {key:"criticalErrorsCount",label:"Critical errors"}, {key:"scoringStatus",label:"Marking"}],
+    reportBreakdown: CallSimulationReportBreakdown,
+    hasReportBreakdown: hasCallSimulationReportBreakdown,
+  },
+];
 
-const plugins: AssessmentUiPlugin[] = CANDIDATE_ASSESSMENT_CATALOG.map((catalog) => ({
-  ...catalog,
-  ...pluginRuntimeBySlug[catalog.slug],
-}));
+const bySlug = new Map(plugins.map((plugin) => [plugin.slug, plugin]));
 
-const pluginMap = new Map(plugins.map((plugin) => [plugin.slug, plugin]));
-
-export function getAssessmentUiPlugin(slug: string): AssessmentUiPlugin | undefined {
-  return pluginMap.get(slug);
+export function getAssessmentUiPlugin(slug: string) {
+  return bySlug.get(slug);
 }
 
 export function getAssessmentPluginTitle(slug: string): string | undefined {
@@ -81,17 +70,16 @@ export function getAssessmentPluginIcon(slug: string) {
   return getAssessmentUiPlugin(slug)?.icon;
 }
 
-export function listAssessmentUiPlugins(): AssessmentUiPlugin[] {
+export function listAssessmentUiPlugins() {
   return [...plugins];
 }
 
 export function listAssessmentSlugs(): string[] {
-  return plugins.map((plugin) => plugin.slug);
+  return CANDIDATE_ASSESSMENT_CATALOG.map((item) => item.slug);
 }
 
 export function getTimedAssessmentSlugs(): Set<string> {
-  return new Set(plugins.filter((plugin) => plugin.timed).map((plugin) => plugin.slug));
+  return new Set(CANDIDATE_ASSESSMENT_CATALOG.map((item) => item.slug));
 }
 
 export { candidateAssessmentItems, completionLabels } from "./candidate-catalog";
-export { getAssessmentSubmitUrl };

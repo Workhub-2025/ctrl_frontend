@@ -1,18 +1,17 @@
 import type { LucideIcon } from "lucide-react";
 import {
-  ClipboardCheck,
+  FolderKanban,
   Home,
   MessageSquare,
-  ShieldAlert,
   TrendingUp,
   UserCheck,
   Users,
+  ScrollText,
 } from "lucide-react";
 
 export type ClientNavItem = {
   href: string;
   label: string;
-  hint?: string;
   icon: LucideIcon;
   isActive: (pathname: string) => boolean;
 };
@@ -20,6 +19,7 @@ export type ClientNavItem = {
 export type ClientNavGroup = {
   label: string;
   items: ClientNavItem[];
+  collapsible?: boolean;
 };
 
 const normalizePath = (pathname: string) =>
@@ -32,65 +32,63 @@ export const CLIENT_NAV_GROUPS: ClientNavGroup[] = [
       {
         href: "/client-dashboard",
         label: "Overview",
-        hint: "Seats, approvals, activity",
         icon: Home,
         isActive: (pathname) => normalizePath(pathname) === "/client-dashboard",
       },
-    ],
-  },
-  {
-    label: "Team",
-    items: [
       {
-        href: "/client-dashboard/hiring-managers",
-        label: "Hiring managers",
-        hint: "Seats and invite codes",
+        href: "/client-dashboard/team",
+        label: "Team",
         icon: Users,
-        isActive: (pathname) => pathname.startsWith("/client-dashboard/hiring-managers"),
-      },
-      {
-        href: "/client-dashboard/campaign-approvals",
-        label: "Campaign approvals",
-        hint: "Review hiring campaigns",
-        icon: ClipboardCheck,
         isActive: (pathname) =>
-          pathname.startsWith("/client-dashboard/campaign-approvals") ||
-          pathname.startsWith("/client-dashboard/progressed"),
+          pathname.startsWith("/client-dashboard/team") ||
+          pathname.startsWith("/client-dashboard/hiring-managers"),
       },
       {
-        href: "/client-dashboard/client-approved-candidates",
-        label: "Candidate reviews",
-        hint: "Recommended candidates",
+        href: "/client-dashboard/campaigns",
+        label: "Campaigns",
+        icon: FolderKanban,
+        isActive: (pathname) =>
+          pathname.startsWith("/client-dashboard/campaigns") ||
+          pathname.startsWith("/client-dashboard/campaign-approvals"),
+      },
+      {
+        href: "/client-dashboard/candidates",
+        label: "Candidates",
         icon: UserCheck,
         isActive: (pathname) =>
+          pathname.startsWith("/client-dashboard/candidates") ||
           pathname.startsWith("/client-dashboard/client-approved-candidates") ||
           pathname.startsWith("/client-dashboard/candidate-approvals"),
       },
-      {
-        href: "/client-dashboard/assessment-recovery",
-        label: "Assessment recovery",
-        hint: "Abandoned attempts and unlocks",
-        icon: ShieldAlert,
-        isActive: (pathname) => pathname.startsWith("/client-dashboard/assessment-recovery"),
-      },
     ],
   },
   {
-    label: "Account",
+    label: "Account & records",
+    collapsible: true,
     items: [
       {
-        href: "/client-dashboard/upgrade-requests",
-        label: "Upgrade requests",
-        hint: "Seats and features",
-        icon: TrendingUp,
-        isActive: (pathname) => pathname.startsWith("/client-dashboard/upgrade-requests"),
+        href: "/client-dashboard/activity",
+        label: "Activity",
+        icon: ScrollText,
+        isActive: (pathname) =>
+          pathname.startsWith("/client-dashboard/activity") ||
+          pathname.startsWith("/client-dashboard/activity-logs"),
       },
       {
-        href: "/client-dashboard/messages",
-        label: "Messages",
-        hint: "Support and hiring team",
+        href: "/client-dashboard/billing",
+        label: "Billing",
+        icon: TrendingUp,
+        isActive: (pathname) =>
+          pathname.startsWith("/client-dashboard/billing") ||
+          pathname.startsWith("/client-dashboard/upgrade-requests"),
+      },
+      {
+        href: "/client-dashboard/support",
+        label: "Support",
         icon: MessageSquare,
-        isActive: (pathname) => pathname.startsWith("/client-dashboard/messages"),
+        isActive: (pathname) =>
+          pathname.startsWith("/client-dashboard/support") ||
+          pathname.startsWith("/client-dashboard/messages"),
       },
     ],
   },
@@ -102,14 +100,21 @@ export type ClientBreadcrumb = { label: string; href?: string };
 
 const SEGMENT_LABELS: Record<string, string> = {
   "client-dashboard": "Client",
-  "hiring-managers": "Hiring managers",
-  "campaign-approvals": "Campaign approvals",
-  "client-approved-candidates": "Candidate reviews",
-  "candidate-approvals": "Candidate reviews",
-  progressed: "Campaign approvals",
-  "upgrade-requests": "Upgrade requests",
+  team: "Team",
+  "hiring-managers": "Team",
+  campaigns: "Campaigns",
+  "campaign-approvals": "Campaigns",
+  candidates: "Candidates",
+  "client-approved-candidates": "Candidates",
+  "candidate-approvals": "Candidates",
+  progressed: "Campaigns",
+  billing: "Billing",
+  "upgrade-requests": "Billing",
   "assessment-recovery": "Assessment recovery",
-  messages: "Messages",
+  activity: "Activity",
+  "activity-logs": "Activity",
+  support: "Support",
+  messages: "Support",
 };
 
 export function getClientBreadcrumbs(pathname: string): ClientBreadcrumb[] {
@@ -126,7 +131,8 @@ export function getClientBreadcrumbs(pathname: string): ClientBreadcrumb[] {
 
   for (let index = 1; index < segments.length; index += 1) {
     const segment = segments[index];
-    const label = SEGMENT_LABELS[segment] ?? segment;
+    const isDetail = index > 1 && segments[index - 1] === "campaigns";
+    const label = isDetail ? "Campaign detail" : SEGMENT_LABELS[segment] ?? segment;
     const isLast = index === segments.length - 1;
     const href = isLast
       ? undefined

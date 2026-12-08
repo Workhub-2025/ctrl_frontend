@@ -13,36 +13,17 @@ export default async function HiringManagerCampaignEditPage({
   params,
 }: HiringManagerCampaignEditPageProps) {
   const { campaignId } = await params;
-  const { assessments, error } = await getHiringManagerAssessments();
+  const { assessments, error } = await getHiringManagerAssessments({
+    includeVersions: true,
+  });
 
-  let allowExtremePja = false;
-  let allowAdvancedPja = false;
-  let allowTypingIntermediate = false;
-  let allowTypingExtreme = false;
-  let allowRemoteDelivery = false;
-  let allowHybridDelivery = false;
-
-  try {
-    const { getServerStrapiClient } = await import("@/lib/strapi");
-    const strapiClient = await getServerStrapiClient();
-    const meResponse = await strapiClient.fetch("/users/me?populate=client");
-    if (meResponse.ok) {
-      const userData = await meResponse.json();
-      const features = userData?.client?.features ?? {};
-      allowExtremePja = features.extremePja === true;
-      allowAdvancedPja = features.advancedPja === true;
-      allowTypingIntermediate = features.typingIntermediate === true;
-      allowTypingExtreme = features.typingExtreme === true || features.typingAdvanced === true;
-      allowRemoteDelivery = features.deliveryRemote === true;
-      allowHybridDelivery = features.deliveryHybrid === true;
-    }
-  } catch (err) {
-    console.error("[HiringManagerCampaignEditPage] Failed to fetch client features", err);
-  }
+  // Delivery-mode entitlements move with billing (Chunk C).
+  const allowRemoteDelivery = true;
+  const allowHybridDelivery = true;
 
   if (error) {
     return (
-      <div className="rounded-lg border border-red-400/20 bg-red-400/10 p-6 text-sm text-red-100">
+      <div className="rounded-lg border border-destructive/20 bg-destructive/10 p-6 text-sm text-destructive">
         {error}
       </div>
     );
@@ -52,10 +33,6 @@ export default async function HiringManagerCampaignEditPage({
     <HiringManagerCampaignEditView
       campaignId={campaignId}
       assessments={assessments}
-      allowExtremePja={allowExtremePja}
-      allowAdvancedPja={allowAdvancedPja}
-      allowTypingIntermediate={allowTypingIntermediate}
-      allowTypingExtreme={allowTypingExtreme}
       allowRemoteDelivery={allowRemoteDelivery}
       allowHybridDelivery={allowHybridDelivery}
     />

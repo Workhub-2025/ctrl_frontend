@@ -32,6 +32,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { invalidateAdminResource, useAdminResource } from "@/lib/admin-resource-cache";
+import { isFirebaseAuthProvider } from "@/lib/auth/auth-provider";
 import { downloadCsv } from "@/lib/export-csv";
 import {
   AdminAlert,
@@ -39,13 +40,13 @@ import {
   AdminStatTile,
   AdminTableShell,
 } from "@/components/admin/admin-portal-ui";
-import { portalBadgeClass, portalInputClass, portalStatusBadge } from "@/components/dashboard/portal/portal-design-tokens";
+import { portalInputClass, portalToneBadge } from "@/components/dashboard/portal/portal-design-tokens";
 import { cn } from "@/lib/utils";
 
 type AdminClientRow = {
   id: string;
   name: string;
-  status: "Active" | "Awaiting signup" | "Paused" | "Expired" | "Needs contract";
+  status: "Active" | "Awaiting signup" | "Awaiting payment" | "Paused" | "Expired" | "Needs contract";
   plan: string;
   seatsUsed: number;
   seatsAllowed: number;
@@ -61,6 +62,7 @@ type AdminClientRow = {
 };
 
 export default function ClientsListPage() {
+  const firebaseAuth = isFirebaseAuthProvider();
   const [searchTerm, setSearchTerm] = useState("");
   const [generatedCode, setGeneratedCode] = useState<{
     clientName: string;
@@ -104,7 +106,7 @@ export default function ClientsListPage() {
     return { activeClients, awaitingSignup, openSeats, pendingInvites };
   }, [clients]);
 
-  const statusBadgeClass = portalStatusBadge;
+  const statusBadgeClass = portalToneBadge;
 
   const generateClientCode = async (client: AdminClientRow) => {
     setGeneratingClientId(client.id);
@@ -224,7 +226,7 @@ export default function ClientsListPage() {
       {generatedCode ? (
         <AdminAlert tone="info">
           <p className="font-semibold">Client access code for {generatedCode.clientName}</p>
-          <p className="mt-2 w-fit rounded-lg border border-border/60 bg-background px-3 py-1.5 font-mono text-lg tracking-wide dark:bg-black/20">
+          <p className="mt-2 w-fit rounded-lg border border-border/60 bg-muted/20 px-3 py-1.5 font-mono text-lg tracking-wide">
             {generatedCode.code}
           </p>
           <p className="mt-2 text-xs opacity-80">
@@ -270,7 +272,9 @@ export default function ClientsListPage() {
                       <div className="font-semibold text-foreground">{client.name}</div>
                     </div>
                     <div className="text-xs text-muted-foreground/80 mt-1 pl-7">{client.primaryContact}</div>
+                    {client.lastActivity ? (
                     <div className="text-[10px] text-muted-foreground/60 mt-0.5 pl-7">Updated {client.lastActivity}</div>
+                    ) : null}
                   </TableCell>
                   <TableCell>
                     <Badge variant="outline" className={statusBadgeClass(client.status)}>
@@ -279,7 +283,7 @@ export default function ClientsListPage() {
                   </TableCell>
                   <TableCell>
                     <div className="text-sm font-semibold text-foreground">{client.plan}</div>
-                    <Badge variant="outline" className={cn("mt-1", portalBadgeClass)}>
+                    <Badge variant="outline" className={cn("mt-1", portalToneBadge(client.billingStatus))}>
                       {client.billingStatus}
                     </Badge>
                   </TableCell>
@@ -293,7 +297,7 @@ export default function ClientsListPage() {
                   </TableCell>
                   <TableCell>
                     {client.pendingCampaignApprovals > 0 ? (
-                      <Badge variant="outline" className={portalBadgeClass}>
+                      <Badge variant="outline" className={portalToneBadge("pending")}>
                         {client.pendingCampaignApprovals} pending
                       </Badge>
                     ) : (
@@ -306,12 +310,12 @@ export default function ClientsListPage() {
                   <TableCell className="text-right">
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" className="h-8 w-8 p-0 hover:bg-slate-200/50 dark:hover:bg-white/10 rounded-full">
+                        <Button variant="ghost" className="h-8 w-8 rounded-full p-0 hover:bg-muted/50">
                           <span className="sr-only">Open menu</span>
                           <MoreHorizontal className="h-[18px] w-[18px]" />
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="rounded-xl border border-border/80 dark:border-white/10 shadow-xl">
+                      <DropdownMenuContent align="end" className="rounded-xl border border-border/80 shadow-xl">
                         <DropdownMenuLabel className="text-xs text-muted-foreground font-bold">Actions</DropdownMenuLabel>
                         <DropdownMenuItem asChild>
                           <Link href={`/admin/clients/${client.id}`} className="rounded-lg text-xs font-medium cursor-pointer">Open client</Link>
@@ -321,13 +325,24 @@ export default function ClientsListPage() {
                             Review entitlements
                           </Link>
                         </DropdownMenuItem>
-                        <DropdownMenuItem
-                          disabled={!client.canGenerateClientCode || generatingClientId === client.id}
-                          onClick={() => generateClientCode(client)}
-                          className="rounded-lg text-xs font-medium cursor-pointer"
-                        >
-                          {client.canGenerateClientCode ? "Generate client invite" : "Client invite handled"}
-                        </DropdownMenuItem>
+                        {firebaseAuth ? (
+                          <DropdownMenuItem asChild>
+                            <Link
+                              href={`/admin/clients/${client.id}`}
+                              className="rounded-lg text-xs font-medium cursor-pointer"
+                            >
+                              {client.canGenerateClientCode ? "Invite client contact" : "Client invite handled"}
+                            </Link>
+                          </DropdownMenuItem>
+                        ) : (
+                          <DropdownMenuItem
+                            disabled={!client.canGenerateClientCode || generatingClientId === client.id}
+                            onClick={() => generateClientCode(client)}
+                            className="rounded-lg text-xs font-medium cursor-pointer"
+                          >
+                            {client.canGenerateClientCode ? "Generate client invite" : "Client invite handled"}
+                          </DropdownMenuItem>
+                        )}
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </TableCell>
@@ -343,7 +358,7 @@ export default function ClientsListPage() {
 function ClientInviteState({ client }: { client: AdminClientRow }) {
   if (client.hasClientContact) {
     return (
-      <Badge variant="outline" className={portalBadgeClass}>
+      <Badge variant="outline" className={portalToneBadge("used")}>
         <CheckCircle2 className="mr-1 h-3 w-3" />
         Used
       </Badge>
@@ -353,7 +368,7 @@ function ClientInviteState({ client }: { client: AdminClientRow }) {
   if (client.clientInviteStatus === "available") {
     return (
       <div className="space-y-1">
-        <Badge variant="outline" className={portalBadgeClass}>
+        <Badge variant="outline" className={portalToneBadge("pending")}>
           <Clock3 className="mr-1 h-3 w-3" />
           Pending
         </Badge>

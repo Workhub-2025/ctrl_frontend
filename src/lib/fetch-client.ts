@@ -1,79 +1,22 @@
 import { getClientSession } from "@/lib/auth/client-session";
 
-const normalizeApiBaseUrl = (value: string | undefined, fallback: string) => {
-    const trimmed = value?.trim() || fallback;
-    const withoutTrailingSlash = trimmed.replace(/\/+$/, '');
-
-    return withoutTrailingSlash.endsWith('/api')
-        ? withoutTrailingSlash
-        : `${withoutTrailingSlash}/api`;
-};
-
-const stripLeadingSlashes = (value: string) => value.replace(/^\/+/, '');
-
-// Use different URLs for client-side and server-side requests
-const getBaseUrl = () => {
-    if (typeof window === 'undefined') {
-        return normalizeApiBaseUrl(
-            process.env.STRAPI_API_URL || process.env.NEXT_PUBLIC_STRAPI_API_URL,
-            'http://strapi:1337/api'
-        );
-    }
-
-    // Browser calls go through the Next.js BFF — Strapi JWT stays server-side.
-    return '/api/strapi-proxy';
-};
-
-const joinUrl = (baseUrl: string, url: string) => {
-    if (url.startsWith('http')) {
-        return url;
-    }
-
-    return `${baseUrl}/${stripLeadingSlashes(url)}`;
-};
-
 const TIMEOUT = 10000; // 10 seconds
 
 interface SessionContext {
-    jwt: string | null;
     tenant: string | null;
 }
 
-// Function to get auth + tenant context from NextAuth session
+// Browser-only session context. Server callers must pass tenant via headers or use API routes.
 const getSessionContext = async (): Promise<SessionContext> => {
-    // Server-side: try to get token from NextAuth session
     if (typeof window === 'undefined') {
-        try {
-            const { getServerSession } = await import('next-auth/next');
-            const { authOptions } = await import('@/lib/auth/next-auth-options');
-            const session = await getServerSession(authOptions);
-
-            return {
-                jwt: null,
-                tenant: typeof session?.user?.organization === 'string' ? session.user.organization : null,
-            };
-        } catch (error: unknown) {
-            console.error(
-                '🔐 [SERVER] Failed to get server session:',
-                error instanceof Error ? error.message : error
-            );
-            return { jwt: null, tenant: null };
-        }
-    } else {
-        const session = await getClientSession();
-
-        return {
-            jwt: null,
-            tenant: typeof session?.user?.organization === 'string' ? session.user.organization : null,
-        };
+        return { tenant: null };
     }
-};
 
-// Helper function to create timeout promise
-const createTimeoutPromise = (timeout: number): Promise<never> => {
-    return new Promise((_, reject) => {
-        setTimeout(() => reject(new Error('Request timeout')), timeout);
-    });
+    const session = await getClientSession();
+
+    return {
+        tenant: typeof session?.user?.organization === 'string' ? session.user.organization : null,
+    };
 };
 
 // Enhanced fetch function with interceptor-like functionality
@@ -82,15 +25,12 @@ export const fetchClient = async (
     options: RequestInit = {}
 ): Promise<Response> => {
     try {
-        // Get the appropriate base URL for the current environment
-        const baseUrl = getBaseUrl();
         const environment = typeof window === 'undefined' ? 'SERVER' : 'CLIENT';
-
-        // Prepare URL (add base URL if relative)
-        const isBrowserBffRoute =
-            typeof window !== 'undefined' &&
-            (url.startsWith('/api/') || url.startsWith('http'));
-        const fullUrl = isBrowserBffRoute ? url : joinUrl(baseUrl, url);
+        const fullUrl = url.startsWith('http')
+            ? url
+            : url.startsWith('/')
+                ? url
+                : `/${url.replace(/^\/+/, '')}`;
         // Prepare headers
 
         const headers: HeadersInit = {
@@ -105,29 +45,18 @@ export const fetchClient = async (
         }
 
         const method = (options.method || 'GET').toLowerCase();
-        const isAuthEndpoint =
-            url.includes('/auth/local') ||
-            url.includes('/access-code/register') ||
-            url.includes('/users-permissions/');
-
-        // Auth calls (e.g. login route → Strapi) must not await getServerSession — avoids hangs in route handlers.
-        let authToken: string | null = null;
-        let tenant: string | null = null;
-        if (!isAuthEndpoint) {
-            const sessionContext = await getSessionContext();
-            authToken = sessionContext.jwt;
-            tenant = sessionContext.tenant;
-        }
-
         const hasAuthorizationHeader =
             typeof headerRecord.Authorization === 'string' ||
             typeof headerRecord.authorization === 'string';
-
-        if (authToken && !isAuthEndpoint && !hasAuthorizationHeader) {
-            headerRecord['Authorization'] = `Bearer ${authToken}`;
+        // Explicitly authorised requests already contain all required identity context.
+        const skipSessionContext = hasAuthorizationHeader;
+        let tenant: string | null = null;
+        if (!skipSessionContext) {
+            const sessionContext = await getSessionContext();
+            tenant = sessionContext.tenant;
         }
 
-        if (tenant && !isAuthEndpoint) {
+        if (tenant) {
             headerRecord['x-ctrl-tenant'] = tenant;
         }
 
@@ -136,17 +65,7 @@ export const fetchClient = async (
         let cacheOption = options.cache || undefined;
 
         if (method === 'get') {
-            const isStaticResource =
-                url.includes('/a-typing-text') ||
-                url.includes('/a-sja-question') ||
-                url.includes('/a-pja-question') ||
-                url.includes('/a-audio-call') ||
-                url.includes('/question');
-
-            if (isStaticResource) {
-                // Cache static test content for 5 minutes by default
-                nextOptions = { revalidate: 300, ...nextOptions };
-            } else if (url.includes('/candidate-sessions/me')) {
+            if (url.includes('/candidate/workspace')) {
                 // Align with portal in-memory cache (90s)
                 nextOptions = { revalidate: 90, ...nextOptions };
             }
@@ -162,11 +81,11 @@ export const fetchClient = async (
             ...(nextOptions ? { next: nextOptions } as any : {}),
         };
 
-        // Make request with timeout
-        const fetchPromise = fetch(fullUrl, fetchOptions);
-        const timeoutPromise = createTimeoutPromise(TIMEOUT);
-
-        const response = await Promise.race([fetchPromise, timeoutPromise]);
+        // Make request with timeout (AbortSignal aborts the underlying fetch)
+        const response = await fetch(fullUrl, {
+            ...fetchOptions,
+            signal: fetchOptions.signal ?? AbortSignal.timeout(TIMEOUT),
+        });
 
         // Handle response errors
         if (!response.ok) {
@@ -193,17 +112,26 @@ export const fetchClient = async (
                 console.error(`🚫 [${environment}] Forbidden request - insufficient permissions`);
                 console.error(`🚫 [${environment}] URL: ${fullUrl}`);
                 console.error(`🚫 [${environment}] Method: ${fetchOptions.method}`);
-                console.error(`🚫 [${environment}] Has Auth Token: ${!!authToken}`);
+                console.error(`🚫 [${environment}] Has Authorization Header: ${hasAuthorizationHeader}`);
             }
 
             throw new Error(errorMessage);
         }
 
         return response;
-    } catch (error: any) {
-        // Re-throw with consistent error handling
-        console.error(`💥 [${typeof window === 'undefined' ? 'SERVER' : 'CLIENT'}] Fetch error:`, error.message);
-        throw new Error(error.message || 'Request failed');
+    } catch (error: unknown) {
+        const message =
+            error instanceof Error
+                ? error.name === 'TimeoutError' || error.name === 'AbortError'
+                    ? 'Request timeout'
+                    : error.message
+                : 'Request failed';
+
+        console.error(
+            `💥 [${typeof window === 'undefined' ? 'SERVER' : 'CLIENT'}] Fetch error:`,
+            message
+        );
+        throw new Error(message || 'Request failed');
     }
 };
 

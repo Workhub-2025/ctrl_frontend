@@ -19,6 +19,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { cn } from "@/lib/utils";
+import {
+  portalDialogShellClass,
+  portalInputClass,
+  portalPanelNestedClass,
+} from "@/components/dashboard/portal/portal-design-tokens";
+import {
+  resolveRecoveryContentVersion,
+  resolveRecoveryVersionOptions,
+} from "@/lib/assessment-recovery-versions";
 import {
   AssessmentAttemptService,
   type AssessmentRecoveryMode,
@@ -41,6 +51,7 @@ type AssessmentRecoveryDialogProps = {
     assessmentSlug: string;
     action: AssessmentRecoveryMode;
     contentVersion?: string | null;
+    attemptDocumentId?: string | null;
   }) => Promise<CandidateAssessmentAttempt>;
   versionsUrl?: string;
 };
@@ -62,22 +73,38 @@ export function AssessmentRecoveryDialog({
   const selectedSlug = attempt?.assessmentSlug ?? "";
   const isTimed = selectedSlug ? TIMED_ASSESSMENT_SLUGS.has(selectedSlug) : false;
   const versionOptions = useMemo(
-    () => versions[selectedSlug] ?? [],
-    [selectedSlug, versions]
+    () =>
+      resolveRecoveryVersionOptions(
+        versions[selectedSlug],
+        attempt?.contentVersion,
+      ),
+    [attempt?.contentVersion, selectedSlug, versions],
   );
 
   useEffect(() => {
-    if (!open) return;
-    void fetch(versionsUrl, { cache: "no-store" })
+    if (!open || !selectedSlug) return;
+
+    const url = new URL(versionsUrl, window.location.origin);
+    url.searchParams.set("slug", selectedSlug);
+
+    void fetch(url.toString(), { cache: "no-store" })
       .then((response) => (response.ok ? response.json() : { data: {} }))
-      .then((body: { data?: VersionCatalog }) => setVersions(body.data ?? {}))
+      .then((body: { data?: VersionCatalog | Array<{ version: string; title: string }> }) => {
+        if (Array.isArray(body.data)) {
+          setVersions({ [selectedSlug]: body.data });
+          return;
+        }
+        setVersions(body.data ?? {});
+      })
       .catch(() => setVersions({}));
-  }, [open, versionsUrl]);
+  }, [open, selectedSlug, versionsUrl]);
 
   useEffect(() => {
     if (!attempt) return;
     setAction(isTimed ? "restart" : "resume");
-    setContentVersion(attempt.contentVersion ?? versionOptions[0]?.version ?? "");
+    setContentVersion(
+      attempt.contentVersion?.trim() || versionOptions[0]?.version || "1.0.0",
+    );
     setSubmitError(null);
   }, [attempt, isTimed, versionOptions]);
 
@@ -91,7 +118,13 @@ export function AssessmentRecoveryDialog({
         candidateSessionDocumentId: attempt.candidateSessionDocumentId,
         assessmentSlug: attempt.assessmentSlug,
         action,
-        contentVersion: action === "restart" ? contentVersion || null : null,
+        contentVersion: resolveRecoveryContentVersion(
+          action,
+          contentVersion,
+          attempt.contentVersion,
+          versionOptions,
+        ),
+        attemptDocumentId: attempt.documentId ?? null,
       });
       onOpenChange(false);
       onRecovered?.();
@@ -102,19 +135,22 @@ export function AssessmentRecoveryDialog({
     }
   };
 
+  const singleVersionRestart = action === "restart" && versionOptions.length === 1;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className={cn(portalDialogShellClass, "max-w-lg")}>
         <DialogHeader>
           <DialogTitle>Recover assessment</DialogTitle>
           <DialogDescription>
-            Unlock the candidate to resume from snapshot or restart with a new question set.
+            Unlock the candidate to resume from snapshot or restart from the beginning with a fresh
+            random question set.
           </DialogDescription>
         </DialogHeader>
 
         {attempt ? (
           <div className="space-y-4">
-            <div className="rounded-xl border border-border/60 bg-muted/20 p-4 text-sm">
+            <div className={cn(portalPanelNestedClass, "p-4 text-sm")}>
               <p className="font-medium text-foreground">
                 {formatAssessmentSlugLabel(attempt.assessmentSlug ?? "assessment")}
               </p>
@@ -129,33 +165,48 @@ export function AssessmentRecoveryDialog({
                 value={action}
                 onValueChange={(value) => setAction(value as AssessmentRecoveryMode)}
               >
-                <SelectTrigger id="recovery-action">
+                <SelectTrigger id="recovery-action" className={portalInputClass}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="resume" disabled={isTimed}>
                     Resume from snapshot
                   </SelectItem>
-                  <SelectItem value="restart">Restart with new question set</SelectItem>
+                  <SelectItem value="restart">
+                    Restart from beginning (new random question set)
+                  </SelectItem>
                 </SelectContent>
               </Select>
+              {isTimed ? (
+                <p className="text-xs text-muted-foreground">
+                  Timed assessments cannot resume mid-run. Restart issues a new random question set
+                  using the selected version.
+                </p>
+              ) : null}
             </div>
 
             {action === "restart" ? (
               <div className="space-y-2">
                 <Label htmlFor="content-version">Question set version</Label>
-                <Select value={contentVersion} onValueChange={setContentVersion}>
-                  <SelectTrigger id="content-version">
-                    <SelectValue placeholder="Select version" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {versionOptions.map((option) => (
-                      <SelectItem key={option.version} value={option.version}>
-                        {option.title} ({option.version})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                {singleVersionRestart ? (
+                  <p className={cn(portalPanelNestedClass, "px-3 py-2 text-sm text-foreground")}>
+                    {versionOptions[0].title} ({versionOptions[0].version}) — a new random set from
+                    this bank will be generated.
+                  </p>
+                ) : (
+                  <Select value={contentVersion} onValueChange={setContentVersion}>
+                    <SelectTrigger id="content-version" className={portalInputClass}>
+                      <SelectValue placeholder="Select version" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {versionOptions.map((option) => (
+                        <SelectItem key={option.version} value={option.version}>
+                          {option.title} ({option.version})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
               </div>
             ) : null}
 

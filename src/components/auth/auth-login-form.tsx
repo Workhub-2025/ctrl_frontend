@@ -3,20 +3,29 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Eye, EyeOff } from "lucide-react";
-import { cn } from "@/lib/utils";
-import { AnimatedSubmitButton, type ButtonState, type SubmitButtonPanelVariant } from "@/components/ui/animated-submit-button";
+import {
+  authFieldClassName,
+  authLinkClassName,
+} from "@/components/auth/auth-surface";
+import {
+  AnimatedSubmitButton,
+  type ButtonState,
+  type SubmitButtonPanelVariant,
+} from "@/components/ui/animated-submit-button";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-
-const AUTH_INPUT_CLASS =
-  "h-12 rounded-xl border-white/10 bg-white/[0.03] text-white placeholder:text-slate-600 transition-[border-color,box-shadow] focus-visible:border-cyan-500/50 focus-visible:ring-1 focus-visible:ring-cyan-500/50";
+import { friendlyAuthError } from "@/lib/auth-error-message";
+import { cn } from "@/lib/utils";
 
 type AuthLoginFormProps = {
   initialEmail?: string;
   disabled?: boolean;
   panelVariant?: SubmitButtonPanelVariant;
-  onSubmit: (credentials: { email: string; password: string }) => Promise<void>;
+  inputVariant?: "dark" | "light";
+  onSubmit: (
+    credentials: { email: string; password: string },
+  ) => Promise<void | { requiresTotp?: boolean }>;
 };
 
 export const AuthLoginForm = memo(function AuthLoginForm({
@@ -34,34 +43,23 @@ export const AuthLoginForm = memo(function AuthLoginForm({
   const invalidResetTimer = useRef<number | null>(null);
 
   useEffect(() => {
-    if (initialEmail) {
-      setEmail(initialEmail);
-    }
+    if (initialEmail) setEmail(initialEmail);
   }, [initialEmail]);
 
   useEffect(() => {
     return () => {
-      if (invalidResetTimer.current) {
-        window.clearTimeout(invalidResetTimer.current);
-      }
+      if (invalidResetTimer.current) window.clearTimeout(invalidResetTimer.current);
     };
   }, []);
 
   const inputClassName = useCallback(
     (field: "loginEmail" | "loginPassword", extra?: string) =>
-      cn(
-        AUTH_INPUT_CLASS,
-        invalidFields.includes(field) &&
-          "border-red-500/80 bg-red-950/15 focus-visible:border-red-400/80 focus-visible:ring-red-400/40",
-        extra
-      ),
-    [invalidFields]
+      authFieldClassName(invalidFields.includes(field), extra),
+    [invalidFields],
   );
 
   const showFieldErrors = useCallback((fields: Array<"loginEmail" | "loginPassword">) => {
-    if (invalidResetTimer.current) {
-      window.clearTimeout(invalidResetTimer.current);
-    }
+    if (invalidResetTimer.current) window.clearTimeout(invalidResetTimer.current);
     setError("");
     setInvalidFields(fields);
     setSubmitStatus("invalid");
@@ -90,10 +88,14 @@ export const AuthLoginForm = memo(function AuthLoginForm({
 
     try {
       setSubmitStatus("loading");
-      await onSubmit({ email, password });
-      setSubmitStatus("success");
+      const result = await onSubmit({ email, password });
+      if (!result?.requiresTotp) {
+        setSubmitStatus("success");
+      } else {
+        setSubmitStatus("idle");
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Credentials not verified.");
+      setError(friendlyAuthError(err, "Credentials not verified."));
       setSubmitStatus("error");
     }
   };
@@ -103,14 +105,14 @@ export const AuthLoginForm = memo(function AuthLoginForm({
       <div className="space-y-2">
         <Label
           htmlFor="login-email"
-          className="block text-xs font-semibold uppercase tracking-wider text-slate-400"
+          className="block text-sm font-medium text-foreground"
         >
           Email Address
         </Label>
         <Input
           id="login-email"
           type="email"
-          placeholder="john.smith@organization.com"
+          placeholder="jane.smith@company.co.uk"
           value={email}
           onChange={(e) => {
             setEmail(e.target.value);
@@ -129,14 +131,11 @@ export const AuthLoginForm = memo(function AuthLoginForm({
         <div className="flex items-center justify-between">
           <Label
             htmlFor="login-password"
-            className="block text-xs font-semibold uppercase tracking-wider text-slate-400"
+            className="block text-sm font-medium text-foreground"
           >
             Password
           </Label>
-          <Link
-            href="/auth/forgot-password"
-            className="text-xs font-medium text-cyan-400 transition-colors hover:text-cyan-300"
-          >
+          <Link href="/auth/forgot-password" className={cn("text-xs", authLinkClassName)}>
             Forgot Password?
           </Link>
         </div>
@@ -161,12 +160,17 @@ export const AuthLoginForm = memo(function AuthLoginForm({
             type="button"
             variant="ghost"
             size="sm"
-            className="absolute right-1 top-1/2 h-10 w-10 -translate-y-1/2 rounded-lg px-0 text-slate-400 hover:bg-white/5 hover:text-white"
+            className="absolute right-1 top-1/2 h-10 w-10 -translate-y-1/2 rounded-lg px-0 text-muted-foreground hover:bg-muted hover:text-foreground"
             onClick={() => setShowPassword((current) => !current)}
             disabled={disabled || submitStatus === "loading"}
-            tabIndex={-1}
+            aria-label={showPassword ? "Hide password" : "Show password"}
+            aria-pressed={showPassword}
           >
-            {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            {showPassword ? (
+              <EyeOff className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Eye className="h-4 w-4" aria-hidden="true" />
+            )}
           </Button>
         </div>
       </div>

@@ -1,15 +1,8 @@
 import { NextResponse } from "next/server";
-import { getClientOverview } from "@/services/client-portal.service";
 
-import { requireClientSession, handleBffRouteError } from "@/lib/auth/bff-session";
-export async function GET() {
-  try {
-    await requireClientSession();
+import { GET as getClientDashboard } from "@/app/api/client/dashboard/route";
 
-    const overview = await getClientOverview();
-    return NextResponse.json({ data: overview });
-  } catch (error) {
-    return handleBffRouteError(error, "Client overview could not be loaded");
-  
-  }
+/** Thin alias — overview and dashboard share the same screen aggregate. */
+export async function GET(request: Request) {
+  return getClientDashboard(request);
 }

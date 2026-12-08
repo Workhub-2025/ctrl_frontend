@@ -1,24 +1,88 @@
 import { NextResponse } from "next/server";
-import { getHiringManagerOverview } from "@/services/hiring-manager-campaigns.service";
 
-import { requireHmSession, handleBffRouteError } from "@/lib/auth/bff-session";
-export async function GET() {
+import { handleBffRouteError } from "@/lib/auth/bff-session";
+import {
+  requireFirebaseRecruitmentSession,
+  toHiringManagerCampaign,
+  toHiringManagerCampaignDetail,
+  toHiringManagerSession,
+} from "@/lib/firebase-recruitment-bff";
+import {
+  createFirebaseScreenApi,
+  toReportsByAssignmentId,
+} from "@/lib/firebase-screen-api";
+import { resolvePortalOrgGenerationFromDomain } from "@/lib/portal-cache-invalidation";
+import {
+  PORTAL_USER_SCOPED_TTL_MS,
+  portalHmOverviewCacheKeyWithGeneration,
+} from "@/lib/portal-cache-keys";
+import { portalServerCacheGetOrSet } from "@/lib/portal-server-cache";
+import { rejectRateLimitedPortalRead } from "@/lib/security/api-rate-limit";
+
+export async function GET(request: Request) {
   try {
-    await requireHmSession();
-
-    const result = await getHiringManagerOverview();
-
-    if (result.error) {
-      return NextResponse.json({ error: result.error }, { status: 500 });
+    const { context, domainApi, firebaseSessionCookie } =
+      await requireFirebaseRecruitmentSession("hiring_manager");
+    if (!context.organizationId) {
+      return NextResponse.json(
+        { error: "Organisation membership is required" },
+        { status: 403 },
+      );
     }
 
-    return NextResponse.json({
-      data: {
-        campaigns: result.campaigns,
-        campaignDetails: result.campaignDetails,
-        sessions: result.sessions,
-      },
+    const rateLimited = await rejectRateLimitedPortalRead(request, {
+      scope: "hm-overview",
+      actorId: context.firebaseUid,
+      organizationId: context.organizationId,
     });
+    if (rateLimited) return rateLimited;
+
+    const screens = createFirebaseScreenApi(domainApi, firebaseSessionCookie);
+    const loadOverview = async () => {
+      const overview = await screens.getHiringManagerOverview();
+      const reportsByAssignmentId = toReportsByAssignmentId(overview.reports);
+      return {
+        campaigns: overview.campaigns.map(({ workspace }) =>
+          toHiringManagerCampaign(workspace.campaign, workspace),
+        ),
+        campaignDetails: overview.campaigns.map(({ workspace, assignments }) =>
+          toHiringManagerCampaignDetail(
+            workspace,
+            assignments,
+            reportsByAssignmentId,
+          ),
+        ),
+        sessions: overview.campaigns.flatMap(({ workspace, assignments }) =>
+          workspace.sessions.map((session) =>
+            toHiringManagerSession(
+              session,
+              workspace.campaign.title,
+              assignments,
+              reportsByAssignmentId,
+            ),
+          ),
+        ),
+      };
+    };
+
+    // The generation suffix is rotated by every tenant mutation and by
+    // assessment submit / scoring completion in the persistence service, so a
+    // stale entry is never served after a change.
+    const generation = await resolvePortalOrgGenerationFromDomain({
+      organizationId: context.organizationId,
+      domainApi,
+      firebaseSessionCookie,
+    });
+    const data = await portalServerCacheGetOrSet(
+      portalHmOverviewCacheKeyWithGeneration(context.firebaseUid, generation),
+      PORTAL_USER_SCOPED_TTL_MS,
+      loadOverview,
+    );
+
+    return NextResponse.json(
+      { data },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch (error) {
     return handleBffRouteError(error, "Overview could not be loaded");
   }

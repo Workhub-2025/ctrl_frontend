@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useMemo } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   ArrowRight,
   Building,
@@ -17,36 +16,35 @@ import {
   RefreshCw,
   Users,
 } from "lucide-react";
-import { DashboardInfoCard, dashboardInfoMetaClassName } from "@/components/dashboard/dashboard-info-card";
 import { HiringManagerPageHeader } from "@/components/dashboard/hiring-manager-page-header";
 import { useHiringManagerPortal } from "@/hooks/use-hiring-manager-portal";
-import type {
-  HiringManagerCampaignDetail,
-  HiringManagerCampaignListItem,
-  HiringManagerSessionListItem,
-} from "@/services/hiring-manager-portal-client.service";
-import { getStatusTone } from "@/components/dashboard/hiring-manager-dashboard-data";
-import { PortalStatTile } from "@/components/dashboard/portal/portal-ui";
 import {
-  portalAlertErrorClass,
+  PortalDecisionLedger,
+  PortalEmptyState,
+  PortalPanel,
+  PortalSectionHeader,
+  PortalStatTile,
+} from "@/components/dashboard/portal/portal-ui";
+import {
+  portalBadgeClass,
   portalIconWrapLgClass,
   portalPanelClass,
   portalProgressBarClass,
 } from "@/components/dashboard/portal/portal-design-tokens";
+import { HmErrorBanner } from "@/components/dashboard/hiring-manager-portal-ui";
+import { HiringManagerCommandWorkspace } from "@/components/dashboard/hiring-manager-command-workspace";
+import { isArchivedCampaign } from "@/lib/hiring-manager/campaign-session-approval";
+import {
+  PortalSkeletonRegion,
+  SessionQueueCardSkeleton,
+} from "@/components/dashboard/portal/portal-skeletons";
+import { getHmSessionDisplayName } from "@/lib/hiring-manager/session-display";
 import { cn } from "@/lib/utils";
-
-function formatLastRefresh(value: number | null) {
-  if (!value) return "Not refreshed yet";
-  return new Intl.DateTimeFormat("en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).format(new Date(value));
-}
+import { formatPortalLastRefresh } from "@/lib/hiring-manager/format-portal-last-refresh";
 
 export function HiringManagerOverview() {
   const {
-    campaigns,
+    campaigns: allCampaigns,
     campaignDetails,
     sessions,
     loading: isRefreshing,
@@ -54,6 +52,13 @@ export function HiringManagerOverview() {
     lastRefreshAt,
     loadOverview,
   } = useHiringManagerPortal();
+  const campaigns = useMemo(
+    () => allCampaigns.filter((campaign) => !isArchivedCampaign(campaign)),
+    [allCampaigns]
+  );
+  // Placeholders only before the first response; refreshes keep the content.
+  const isFirstLoad =
+    isRefreshing && lastRefreshAt === null && allCampaigns.length === 0;
 
   const metrics = useMemo(() => {
     const liveSessions = sessions.filter((session) => session.status === "Live").length;
@@ -105,20 +110,14 @@ export function HiringManagerOverview() {
         title="Overview"
         description="A quick operational view of campaign readiness, live sessions, candidate completion, and items needing review."
         icon={LayoutDashboard}
-        notice={
-          error ? (
-            <p className={cn(portalAlertErrorClass, "text-xs leading-5")}>
-              {error}
-            </p>
-          ) : null
-        }
+        notice={error ? <HmErrorBanner>{error}</HmErrorBanner> : undefined}
         action={
           <Button
             type="button"
             variant="outline"
             onClick={() => void loadOverview(true)}
             disabled={isRefreshing}
-            className="h-9 border-border text-foreground transition-colors hover:!bg-muted hover:!text-foreground dark:border-white/10 dark:hover:!bg-white/[0.08] dark:hover:!text-white"
+            className="h-10 border-border text-foreground hover:bg-muted hover:text-foreground"
           >
             <RefreshCw className={`mr-2 h-4 w-4 ${isRefreshing ? "animate-spin text-primary" : ""}`} />
             Refresh
@@ -130,37 +129,48 @@ export function HiringManagerOverview() {
         <PortalStatTile
           label="Campaigns"
           value={campaigns.length}
+          loading={isRefreshing && campaigns.length === 0}
           detail="Configured campaign workspaces"
           icon={FolderKanban}
         />
         <PortalStatTile
           label="Live sessions"
           value={metrics.liveSessions}
+          loading={isRefreshing && campaigns.length === 0}
           detail={`${metrics.upcomingSessions} upcoming`}
           icon={CalendarClock}
         />
         <PortalStatTile
           label="Candidates joined"
           value={metrics.joinedCandidates}
+          loading={isRefreshing && campaigns.length === 0}
           detail={`${metrics.completedCandidates} with submitted results`}
           icon={Users}
         />
         <PortalStatTile
           label="Pending approvals"
           value={metrics.pendingApprovals}
+          loading={isRefreshing && campaigns.length === 0}
           detail="Campaigns waiting on client review"
           icon={ClipboardList}
         />
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[380px_minmax(0,1fr)]">
-        <DashboardInfoCard interactive={false}>
-          <CardHeader className="border-b border-border/50 pb-4 pl-6 dark:border-white/5">
-            <CardTitle className="text-base font-bold text-foreground">Session queue</CardTitle>
-            <p className="text-xs text-muted-foreground">{formatLastRefresh(lastRefreshAt)}</p>
-          </CardHeader>
-          <CardContent className="space-y-3 pt-5 pl-6">
-            {upcomingSessions.length ? (
+        <PortalPanel padding={false} className="overflow-hidden">
+          <div className="border-b border-border px-5 py-4">
+            <PortalSectionHeader
+              title="Session queue"
+              description={formatPortalLastRefresh(lastRefreshAt)}
+            />
+          </div>
+          <div className="space-y-3 p-5">
+            {isFirstLoad ? (
+              <PortalSkeletonRegion label="Loading sessions…" className="space-y-3">
+                <SessionQueueCardSkeleton />
+                <SessionQueueCardSkeleton />
+              </PortalSkeletonRegion>
+            ) : upcomingSessions.length ? (
               upcomingSessions.map((session) => {
                 const isRemote = session.location.toLowerCase().includes("zoom") || session.location.toLowerCase().includes("remote") || session.location.toLowerCase().includes("http");
                 const occupancyPercent = session.candidateLimit > 0 ? Math.min(100, Math.round((session.candidateCount / session.candidateLimit) * 100)) : 0;
@@ -177,37 +187,37 @@ export function HiringManagerOverview() {
                 })();
                 return (
                   <div key={session.id} className={cn(portalPanelClass, "space-y-2 p-3")}>
-                    <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-foreground">{session.campaign}</p>
-                        <p className="truncate text-xs text-muted-foreground">{session.date} · {session.location}</p>
+                        <p className="break-words text-sm font-semibold text-foreground">{getHmSessionDisplayName(session)}</p>
+                        <p className="break-words text-[0.8125rem] leading-relaxed text-muted-foreground">{session.campaign} · {session.date} · {session.location}</p>
                       </div>
-                      <span className={dashboardInfoMetaClassName}>{session.status}</span>
+                      <span className={portalBadgeClass}>{session.status}</span>
                     </div>
                     {/* Occupancy bar */}
                     <div className="flex items-center gap-2">
-                      <div className="h-1 flex-1 rounded-full bg-muted dark:bg-white/5 overflow-hidden">
+                      <div className="h-1 flex-1 rounded-full bg-muted overflow-hidden">
                         <div className={portalProgressBarClass} style={{ width: `${occupancyPercent}%` }} />
                       </div>
                       <span className="text-[10px] font-semibold text-muted-foreground tabular-nums">{session.candidateCount}/{session.candidateLimit}</span>
                     </div>
                     {/* Meta row */}
                     <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant="outline" className="rounded-md border-border/40 bg-background/50 px-1.5 py-0 text-[10px] font-semibold text-muted-foreground dark:border-white/5 dark:bg-white/[0.02] pointer-events-none gap-1">
-                        {isRemote ? <Globe className="h-3 w-3" /> : <Building className="h-3 w-3" />}
+                      <Badge variant="outline" className={cn(portalBadgeClass, "pointer-events-none gap-1 px-1.5 py-0 text-[10px] font-semibold")}>
+                        {isRemote ? <Globe className="h-3 w-3" aria-hidden="true" /> : <Building className="h-3 w-3" aria-hidden="true" />}
                         {isRemote ? "Remote" : "In-Person"}
                       </Badge>
                       {countdown && (
-                        <span className="text-[10px] font-bold text-indigo-400 bg-indigo-500/10 px-1.5 py-0.5 rounded">
+                        <span className={cn(portalBadgeClass, "px-1.5 py-0 text-[10px]")}>
                           {countdown}
                         </span>
                       )}
-                      <span className="rounded border border-border/50 bg-muted/70 px-1.5 py-0 font-mono text-[10px] font-bold tracking-wider text-muted-foreground dark:border-white/5 dark:bg-black/30 dark:text-slate-300">
+                      <span className={cn(portalBadgeClass, "px-1.5 py-0 font-mono text-[10px] font-bold tracking-wider")}>
                         {session.accessValue}
                       </span>
                       <Link
-                        href="/hiring-manager-dashboard/sessions/"
-                        className="ml-auto inline-flex items-center gap-1 text-[10px] font-semibold text-primary hover:text-primary/80 transition-colors"
+                        href={`/hiring-manager-dashboard/campaigns?tab=sessions&session=${session.id}`}
+                        className="ml-auto inline-flex min-h-8 items-center gap-1 rounded-sm text-[10px] font-semibold text-primary transition-colors hover:text-primary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         View details
                         <ArrowRight className="h-3 w-3" />
@@ -217,56 +227,30 @@ export function HiringManagerOverview() {
                 );
               })
             ) : (
-              <div className={cn(portalPanelClass, "flex items-center gap-2 border-dashed p-5 text-sm text-muted-foreground")}>
-                <span className={portalIconWrapLgClass}>
-                  <CheckCircle2 className="h-4 w-4" />
-                </span>
-                No sessions need attention.
-              </div>
+              <PortalEmptyState
+                icon={CheckCircle2}
+                title="No sessions need attention"
+                description="Upcoming and live sessions will appear here when scheduled."
+              />
             )}
-          </CardContent>
-        </DashboardInfoCard>
+          </div>
+        </PortalPanel>
 
-        <DashboardInfoCard interactive={false}>
-          <CardHeader className="border-b border-border/50 pb-4 pl-6 dark:border-white/5">
-            <CardTitle className="text-base font-bold text-foreground">Campaign focus</CardTitle>
-            <p className="text-xs text-muted-foreground">Highest priority campaigns and their next milestone.</p>
-          </CardHeader>
-          <CardContent className="space-y-3 pt-5 pl-6">
-            {priorityCampaigns.length ? (
-              priorityCampaigns.map((campaign) => (
-                <Link
-                  key={campaign.id}
-                  href={`/hiring-manager-dashboard/campaigns/${campaign.id}/`}
-                  className={cn(portalPanelClass, "block p-4 transition-colors hover:border-primary/30")}
-                >
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge className={`${getStatusTone(campaign.status)} pointer-events-none`}>{campaign.status}</Badge>
-                        {campaign.approvalStatus && (
-                          <Badge variant="outline" className="rounded-md border-border bg-background px-2 py-0.5 text-xs text-muted-foreground dark:border-white/5 dark:bg-white/[0.03]">
-                            {campaign.approvalStatus}
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="font-bold text-foreground">{campaign.name}</p>
-                      <p className="text-xs text-muted-foreground">{campaign.role} · {campaign.candidateCount} candidates</p>
-                    </div>
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-primary">
-                      {campaign.nextMilestone}
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </span>
-                  </div>
-                </Link>
-              ))
-            ) : (
-              <p className={cn(portalPanelClass, "border-dashed p-5 text-sm text-muted-foreground")}>
-                No campaigns have been created yet.
-              </p>
-            )}
-          </CardContent>
-        </DashboardInfoCard>
+        <PortalDecisionLedger
+          title="Campaign focus"
+          description="Highest-priority campaigns and the next operational milestone."
+          items={priorityCampaigns.map((campaign) => ({
+            id: campaign.id,
+            title: campaign.name,
+            detail: `${campaign.role} · ${campaign.candidateCount} candidates · ${campaign.approvalStatus || campaign.status}`,
+            href: `/hiring-manager-dashboard/campaigns/${campaign.id}`,
+            meta: campaign.nextMilestone,
+            actionLabel: "Open",
+          }))}
+          loading={isFirstLoad}
+          emptyTitle="No campaigns created"
+          emptyDescription="Create a campaign when the role and assessment requirements are ready."
+        />
       </div>
     </div>
   );

@@ -1,13 +1,8 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { getServerSession } from "next-auth/next";
-import { authOptions } from "@/lib/auth/next-auth-options";
-import { getServerStrapiJwt } from "@/lib/auth/strapi-jwt";
-import { isAdminRole } from "@/lib/auth/role-model";
-import {
-  getStrapiErrorStatus,
-  sendAdminClientInvite,
-} from "@/services/admin-platform.service";
+
+import { requireAdminDualAccess } from "@/lib/auth/admin-dual-access";
+import { handleBffRouteError } from "@/lib/auth/bff-route-errors";
 
 type RouteContext = {
   params: Promise<{ clientId: string }>;
@@ -15,48 +10,49 @@ type RouteContext = {
 
 export async function POST(request: NextRequest, context: RouteContext) {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.id) {
-      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-    }
-    if (!isAdminRole(session.user.role)) {
-      return NextResponse.json({ error: "Administrator access required" }, { status: 403 });
-    }
+    const auth = await requireAdminDualAccess("clients.write");
+    if ("error" in auth) return auth.error;
 
     const { clientId } = await context.params;
     const body = await request.json().catch(() => ({}));
-    const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+    const email =
+      typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
 
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return NextResponse.json({ error: "A valid email address is required" }, { status: 400 });
+      return NextResponse.json(
+        { error: "A valid email address is required" },
+        { status: 400 },
+      );
     }
 
-    const strapiJwt = await getServerStrapiJwt(request);
-    if (!strapiJwt) {
-      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-    }
-
-    const result = await sendAdminClientInvite(
-      clientId,
-      {
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const result = await auth.domainApi.request<{
+      invitationId: string;
+      token: string;
+      seatId: string | null;
+    }>({
+      path: "/v1/invitations",
+      method: "POST",
+      firebaseSessionCookie: auth.firebaseSessionCookie,
+      body: {
+        organizationId: clientId,
         email,
-        accessCodeDocumentId:
-          typeof body?.accessCodeDocumentId === "string"
-            ? body.accessCodeDocumentId
-            : undefined,
+        role: "client_owner",
+        expiresAt,
       },
-      strapiJwt
-    );
-
-    return NextResponse.json({ data: result }, { status: 201 });
-  } catch (error) {
-    const upstreamStatus = getStrapiErrorStatus(error);
+    });
     return NextResponse.json(
       {
-        error:
-          error instanceof Error ? error.message : "Client invite could not be sent",
+        data: {
+          invitationId: result.invitationId,
+          email,
+          expiresAt,
+          status: "pending",
+        },
       },
-      { status: upstreamStatus && upstreamStatus >= 400 ? upstreamStatus : 500 }
+      { status: 201 },
     );
+  } catch (error) {
+    return handleBffRouteError(error, "Client invite could not be sent");
   }
 }

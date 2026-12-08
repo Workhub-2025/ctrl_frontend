@@ -1,104 +1,34 @@
 import "server-only";
 
+import { cache } from "react";
+
 import {
   ASSESSMENT_CATALOGUE_DEFAULTS,
-  CALL_SIMULATION_CALL_COUNT,
-  PJA_ROUND_COUNT,
-  SJT_QUESTION_COUNT,
-  STANDARD_ASSESSMENT_TIME_LIMIT_SECONDS,
-  TYPING_ACCURACY_THRESHOLD,
-  TYPING_ROUND_COUNT,
-  TYPING_TIME_LIMIT_PER_ROUND_SECONDS,
-  TYPING_TIME_LIMIT_SECONDS,
-  TYPING_WPM_THRESHOLD,
+  formatEstimatedCompletion,
 } from "@/lib/assessment-catalog-defaults";
-
-type StrapiAssessmentResponse = {
-  data?: unknown[];
-};
-
-const stripTrailingSlashes = (value: string) => value.replace(/\/+$/, "");
-const stripLeadingSlashes = (value: string) => value.replace(/^\/+/, "");
-
-function getStrapiBaseUrl() {
-  return stripTrailingSlashes(
-    process.env.STRAPI_API_URL ??
-      process.env.NEXT_PUBLIC_STRAPI_API_URL ??
-      "http://localhost:1337/api"
-  );
-}
-
-function getStrapiApiToken() {
-  // This service only reads assessment content. Prefer a read-only token and
-  // never reach for the full-access token here — the user's session JWT is the
-  // primary credential (see getStrapiAuthToken).
-  return (
-    process.env.STRAPI_API_READONLY_TOKEN ||
-    process.env.STRAPI_API_TOKEN ||
-    undefined
-  );
-}
-
-async function getStrapiAuthToken() {
-  try {
-    const { getServerStrapiJwt } = await import("@/lib/auth/strapi-jwt");
-    return (await getServerStrapiJwt()) || getStrapiApiToken();
-  } catch {
-    return getStrapiApiToken();
-  }
-}
-
-async function fetchStrapi<T>(path: string): Promise<T> {
-  const token = await getStrapiAuthToken();
-  const response = await fetch(
-    `${getStrapiBaseUrl()}/${stripLeadingSlashes(path)}`,
-    {
-      cache: "no-store",
-      headers: {
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-    }
-  );
-
-  if (!response.ok) {
-    throw new Error(`Strapi responded ${response.status}: ${response.statusText}`);
-  }
-
-  return response.json() as Promise<T>;
-}
-
-type StrapiAssessment = {
-  id?: number;
-  documentId?: string;
-  displayName?: string;
-  slug?: string;
-  description?: string | null;
-  isActive?: boolean;
-  order?: number | null;
-  timeLimitSeconds?: number | null;
-  passingScore?: number | null;
-  maxAttempts?: number | null;
-  config?: AssessmentConfig[] | AssessmentConfig | null;
-  attributes?: StrapiAssessment;
-};
-
-type AssessmentConfig = {
-  __component?: string;
-  roundCount?: number;
-  timeLimitPerRound?: number;
-  minWpm?: number;
-  minAccuracy?: number;
-  questionCount?: number;
-  passingPercentage?: number;
-  passingScore?: number;
-  callCount?: number;
-  evaluationRubric?: string | null;
-};
+import { getAssessmentLibraryPreview } from "@/lib/assessment-library-previews";
+import { isAssessmentEntitledForClient } from "@/lib/client/entitlements";
+import { createFirebaseBillingApi } from "@/lib/firebase-billing-api";
+import {
+  assessmentEntitlementTier,
+  getAssessmentPlatformEntry,
+} from "@/lib/assessment-platform-registry";
+import { isKnownAssessmentSlug } from "@/lib/assessment-slug";
+import { requireFirebaseSession } from "@/lib/auth/firebase-bff-session";
+import { createFirebaseRecruitmentApi } from "@/lib/firebase-recruitment-api";
 
 export type AssessmentVersionOption = {
   version: string;
+  releaseId?: string;
   title: string;
   description: string | null;
+  previewSamples?: string[];
+  audioPreview?: {
+    label: string;
+    src: string;
+    startSeconds: number;
+    durationSeconds: number;
+  } | null;
 };
 
 export type HiringManagerAssessment = {
@@ -112,15 +42,18 @@ export type HiringManagerAssessment = {
   skills: string[];
   whyItMatters: string;
   videoLabel: string;
-  iconKey: "typing" | "call-simulation" | "situational-judgement" | "prioritisation" | "default";
+  iconKey: "call-simulation" | "default";
   configType: string;
   isActive: boolean;
   passingScore: number | null;
   maxAttempts: number | null;
+  entitlementTier: "core" | "premium" | string;
   availableVersions: AssessmentVersionOption[];
+  /** Default / active release document id for stack writes. */
+  activeReleaseId?: string;
 };
 
-const configMeta: Record<
+const catalogueMeta: Record<
   string,
   {
     iconKey: HiringManagerAssessment["iconKey"];
@@ -128,270 +61,234 @@ const configMeta: Record<
     fallbackSummary: string;
     whyItMatters: string;
     videoLabel: string;
+    configType: string;
   }
 > = {
-  "assessment-config.typing": {
-    iconKey: "typing",
-    skills: ["Speed", "Accuracy", "Written capture"],
-    fallbackSummary: "Measure speed and accuracy for operational documentation.",
-    whyItMatters:
-      "Confirms whether candidates can capture information accurately at pace.",
-    videoLabel: "Typing assessment walkthrough",
-  },
-  "assessment-config.call-simulation": {
+  "call-simulation": {
     iconKey: "call-simulation",
     skills: ["Listening", "Information capture", "Composure"],
-    fallbackSummary: "Assess candidate performance during a simulated operational call.",
+    fallbackSummary:
+      "Assess candidate performance during a simulated operational call.",
     whyItMatters:
       "Shows whether candidates can listen, prioritise, and record essential detail under pressure.",
     videoLabel: "Call simulation preview",
+    configType: "assessment-config.call-simulation",
   },
-  "assessment-config.situational-judgement": {
-    iconKey: "situational-judgement",
-    skills: ["Judgement", "Decision consistency", "Operational reasoning"],
-    fallbackSummary: "Evaluate decisions across realistic workplace scenarios.",
-    whyItMatters:
-      "Shows how candidates reason through role-relevant decisions, not just the answer they choose.",
-    videoLabel: "Situational judgement demo",
-  },
-  "assessment-config.prioritisation": {
-    iconKey: "prioritisation",
-    skills: ["Prioritisation", "Incident triage", "Operational judgement"],
+  "situational-judgement": {
+    iconKey: "default",
+    skills: ["Judgement", "Communication", "Composure"],
     fallbackSummary:
-      "Assess how candidates prioritise operational work and competing incidents.",
+      "Choose the most and least effective response to workplace situations under time pressure.",
     whyItMatters:
-      "Shows whether candidates can identify urgency, sequence work sensibly, and make defensible operational decisions.",
-    videoLabel: "Prioritisation assessment demo",
+      "Shows how candidates balance empathy, structure and risk when handling distressed or incomplete calls.",
+    videoLabel: "Situational judgement preview",
+    configType: "assessment-config.situational-judgement",
+  },
+  prioritisation: {
+    iconKey: "default",
+    skills: ["Risk awareness", "Urgency", "Decision support"],
+    fallbackSummary:
+      "Rank competing incidents by urgency, seriousness, vulnerability, immediacy and potential risk.",
+    whyItMatters:
+      "Shows whether candidates can triage a busy queue without missing high-harm work.",
+    videoLabel: "Prioritisation judgement preview",
+    configType: "assessment-config.prioritisation",
+  },
+  typing: {
+    iconKey: "default",
+    skills: ["Speed", "Accuracy", "Stability"],
+    fallbackSummary:
+      "Measure typing speed, accuracy and stability across timed operational passages.",
+    whyItMatters:
+      "Shows whether candidates can capture caller detail clearly while the call is live.",
+    videoLabel: "Typing preview",
+    configType: "assessment-config.typing",
+  },
+  "short-term-memory": {
+    iconKey: "default",
+    skills: ["Retention", "Reconstruction", "Attention"],
+    fallbackSummary:
+      "Retain an operational briefing through interruption, then reconstruct key facts.",
+    whyItMatters:
+      "Shows whether candidates can hold critical detail after distraction — a core control-room skill.",
+    videoLabel: "Short-term memory preview",
+    configType: "assessment-config.short-term-memory",
   },
 };
 
 const fallbackMeta = {
   iconKey: "default" as const,
   skills: ["Evidence", "Role fit", "Decision support"],
-  fallbackSummary: "Configured assessment module from Strapi.",
+  fallbackSummary: "Configured assessment module from the CTRL catalogue.",
   whyItMatters:
     "Adds structured evidence to the campaign so hiring teams can compare candidates consistently.",
   videoLabel: "Assessment information",
+  configType: "assessment-config.unknown",
 };
 
-const platformAssessmentFallbacks: StrapiAssessment[] = [
-  {
-    id: 1,
-    slug: "typing",
-    displayName: "Typing Assessment",
-    description:
-      "Measures transcription speed and accuracy using one practice run and three scored typing runs.",
-    isActive: true,
-    order: 1,
-    timeLimitSeconds: TYPING_TIME_LIMIT_SECONDS,
-    passingScore: ASSESSMENT_CATALOGUE_DEFAULTS.typing.passingScore,
-    maxAttempts: 1,
-    config: {
-      __component: "assessment-config.typing",
-      roundCount: TYPING_ROUND_COUNT,
-      timeLimitPerRound: TYPING_TIME_LIMIT_PER_ROUND_SECONDS,
-      minWpm: TYPING_WPM_THRESHOLD,
-      minAccuracy: TYPING_ACCURACY_THRESHOLD,
-    },
+export type GetHiringManagerAssessmentsOptions = {
+  /** Library browse and campaign builder both need available release versions. */
+  includeVersions?: boolean;
+};
+
+function mapCatalogueItem(
+  item: {
+    definitionId: string;
+    releaseId: string;
+    releaseVersion?: string | null;
+    slug: string;
+    title: string;
+    entitlementTier?: "core" | "premium" | string | null;
+    availableReleases?: ReadonlyArray<{
+      releaseId: string;
+      releaseVersion: string;
+      status: "active" | "retired";
+    }>;
   },
-  {
-    id: 2,
-    slug: "situational-judgement",
-    displayName: "Situational Judgement Assessment",
-    description: "Measures behavioural judgement using best/worst responses across realistic workplace scenarios.",
-    isActive: true,
-    order: 2,
-    timeLimitSeconds: STANDARD_ASSESSMENT_TIME_LIMIT_SECONDS,
-    passingScore: ASSESSMENT_CATALOGUE_DEFAULTS["situational-judgement"].passingScore,
-    maxAttempts: 1,
-    config: {
-      __component: "assessment-config.situational-judgement",
-      questionCount: SJT_QUESTION_COUNT,
-      passingPercentage: ASSESSMENT_CATALOGUE_DEFAULTS["situational-judgement"].passingScore,
-    },
-  },
-  {
-    id: 3,
-    slug: "prioritisation",
-    displayName: "Prioritisation Judgement Assessment",
-    description:
-      "Measures risk-aware incident prioritisation using six-incident ranking sets.",
-    isActive: true,
-    order: 3,
-    timeLimitSeconds: STANDARD_ASSESSMENT_TIME_LIMIT_SECONDS,
-    passingScore: ASSESSMENT_CATALOGUE_DEFAULTS.prioritisation.passingScore,
-    maxAttempts: 1,
-    config: {
-      __component: "assessment-config.prioritisation",
-      roundCount: PJA_ROUND_COUNT,
-      passingScore: ASSESSMENT_CATALOGUE_DEFAULTS.prioritisation.passingScore,
-    },
-  },
-  {
-    id: 4,
-    slug: "call-simulation",
-    displayName: "Call Simulation",
-    description:
-      "Assesses call handling, listening accuracy, and structured information capture.",
-    isActive: true,
-    order: 4,
-    passingScore: ASSESSMENT_CATALOGUE_DEFAULTS["call-simulation"].passingScore,
-    maxAttempts: 1,
-    config: {
-      __component: "assessment-config.call-simulation",
-      callCount: CALL_SIMULATION_CALL_COUNT,
-      evaluationRubric: "",
-    },
-  },
-];
+  includeVersions: boolean,
+): HiringManagerAssessment {
+  const meta = catalogueMeta[item.slug] ?? fallbackMeta;
+  const knownSlug = isKnownAssessmentSlug(item.slug) ? item.slug : null;
+  const defaults = knownSlug ? ASSESSMENT_CATALOGUE_DEFAULTS[knownSlug] : null;
+  const platform = getAssessmentPlatformEntry(item.slug);
 
-function getFallbackAssessments(): HiringManagerAssessment[] {
-  return platformAssessmentFallbacks
-    .map(normalizeAssessment)
-    .filter((assessment): assessment is HiringManagerAssessment => Boolean(assessment));
-}
-
-function getAssessmentAttributes(item: unknown): StrapiAssessment {
-  const assessment = (item ?? {}) as StrapiAssessment;
-  return {
-    ...assessment,
-    ...(assessment.attributes ?? {}),
-  };
-}
-
-function getConfig(config: StrapiAssessment["config"]): AssessmentConfig | null {
-  if (Array.isArray(config)) {
-    return config[0] ?? null;
-  }
-  return config ?? null;
-}
-
-function formatDuration(seconds: number | null): string {
-  if (!seconds || seconds <= 0) {
-    return "Configured in Strapi";
-  }
-
-  const minutes = Math.ceil(seconds / 60);
-  return `${minutes} min`;
-}
-
-function inferDurationSeconds(
-  assessment: StrapiAssessment,
-  config: AssessmentConfig | null
-): number | null {
-  if (assessment.timeLimitSeconds && assessment.timeLimitSeconds > 0) {
-    return assessment.timeLimitSeconds;
-  }
-
-  switch (config?.__component) {
-    case "assessment-config.typing":
-      return (
-        (config.roundCount ?? TYPING_ROUND_COUNT) *
-        (config.timeLimitPerRound ?? TYPING_TIME_LIMIT_PER_ROUND_SECONDS)
-      );
-    case "assessment-config.situational-judgement":
-      return STANDARD_ASSESSMENT_TIME_LIMIT_SECONDS;
-    case "assessment-config.prioritisation":
-      return STANDARD_ASSESSMENT_TIME_LIMIT_SECONDS;
-    case "assessment-config.call-simulation":
-      return config.callCount ? config.callCount * 240 : null;
-    default:
-      return null;
-  }
-}
-
-function normalizeAssessment(item: unknown): HiringManagerAssessment | null {
-  const assessment = getAssessmentAttributes(item);
-  const title = assessment.displayName?.trim();
-  const slug = assessment.slug?.trim();
-
-  if (!title || !slug) {
-    return null;
-  }
-
-  const config = getConfig(assessment.config);
-  const meta = configMeta[config?.__component ?? ""] ?? fallbackMeta;
-  const durationSeconds = inferDurationSeconds(assessment, config);
+  const availableVersions: AssessmentVersionOption[] = includeVersions
+    ? (item.availableReleases?.length
+        ? item.availableReleases
+        : [
+            {
+              releaseId: item.releaseId,
+              releaseVersion: item.releaseVersion ?? "0.0.0",
+              status: "active" as const,
+            },
+          ]
+      ).map((release) => {
+        const preview = getAssessmentLibraryPreview(
+          item.slug,
+          release.releaseVersion,
+        );
+        return {
+          version: release.releaseVersion,
+          releaseId: release.releaseId,
+          title: releaseLabel(item.slug, release.releaseVersion),
+          description:
+            releaseDescription(item.slug, release.releaseVersion) ??
+            preview?.overview ??
+            null,
+          previewSamples: preview?.samples ? [...preview.samples] : undefined,
+          audioPreview: preview?.audioPreview ?? null,
+        };
+      })
+    : [];
 
   return {
-    id: assessment.documentId ?? String(assessment.id ?? slug),
-    documentId: assessment.documentId,
-    slug,
-    title,
-    summary: assessment.description?.trim() || meta.fallbackSummary,
-    duration: formatDuration(durationSeconds),
-    durationSeconds,
+    id: item.definitionId,
+    documentId: item.definitionId,
+    slug: item.slug,
+    title: platform?.title ?? item.title,
+    summary: platform?.description ?? meta.fallbackSummary,
+    duration: knownSlug
+      ? formatEstimatedCompletion(knownSlug)
+      : "Configured release",
+    durationSeconds: defaults?.timeLimitSeconds ?? null,
     skills: meta.skills,
-    whyItMatters: assessment.description?.trim() || meta.whyItMatters,
+    whyItMatters: meta.whyItMatters,
     videoLabel: meta.videoLabel,
     iconKey: meta.iconKey,
-    configType: config?.__component ?? "assessment-config.unknown",
-    isActive: assessment.isActive ?? true,
-    passingScore: assessment.passingScore ?? null,
-    maxAttempts: assessment.maxAttempts ?? null,
-    availableVersions: [{ version: "1.0.0", title: "v1.0.0", description: null }],
+    configType: meta.configType,
+    isActive: true,
+    passingScore: defaults?.passingScore ?? null,
+    maxAttempts: null,
+    entitlementTier:
+      item.entitlementTier === "core" || item.entitlementTier === "premium"
+        ? item.entitlementTier
+        : assessmentEntitlementTier(item.slug),
+    availableVersions,
+    activeReleaseId: item.releaseId,
   };
 }
 
-async function getAssessmentVersions(slug: string): Promise<AssessmentVersionOption[]> {
-  const response = await fetchStrapi<{ data?: AssessmentVersionOption[] }>(
-    `/assessment/${encodeURIComponent(slug)}/versions`
-  );
-
-  const versions = (response.data ?? []).filter(
-    (version): version is AssessmentVersionOption =>
-      Boolean(version?.version && version?.title)
-  );
-
-  return versions.length > 0
-    ? versions
-    : [{ version: "1.0.0", title: "v1.0.0", description: null }];
+function releaseLabel(slug: string, version: string): string {
+  if (slug === "call-simulation" && version === "1.3.0") {
+    return `v${version} — practice + assessed call`;
+  }
+  return `v${version}`;
 }
 
-export async function getHiringManagerAssessments(): Promise<{
+function releaseDescription(slug: string, version: string): string | null {
+  if (slug === "call-simulation" && version === "1.3.0") {
+    return "Includes one practice call and one assessed call. Candidates capture caller, system, intelligence, and incident information, then have one minute to review the record.";
+  }
+  return null;
+}
+
+const loadHiringManagerAssessmentsWithVersions = cache(
+  async (
+    includeVersions: boolean,
+  ): Promise<{
+    assessments: HiringManagerAssessment[];
+    error: string | null;
+  }> => {
+    try {
+      const auth = await requireFirebaseSession("hiring_manager", "admin");
+      const recruitment = createFirebaseRecruitmentApi(
+        auth.domainApi,
+        auth.firebaseSessionCookie,
+      );
+      const catalogue = await recruitment.listAssessmentCatalogue();
+      const organizationId =
+        typeof auth.session.user.organization === "string"
+          ? auth.session.user.organization
+          : null;
+      const entitlements = organizationId
+        ? await createFirebaseBillingApi(
+            auth.domainApi,
+            auth.firebaseSessionCookie,
+          )
+            .getEntitlements(organizationId)
+            .catch(() => null)
+        : null;
+      const entitledFeatures = {
+        additionalAssessmentSlugs: [
+          ...(entitlements?.features.additionalAssessmentSlugs ?? []),
+        ],
+      };
+      const assessments = catalogue
+        .map((item) => mapCatalogueItem(item, includeVersions))
+        .filter((item) =>
+          isAssessmentEntitledForClient(item, entitledFeatures),
+        );
+
+      if (assessments.length > 0) {
+        return { assessments, error: null };
+      }
+
+      return {
+        assessments: [],
+        error:
+          "No active assessment module release is available. Publish a reviewed release before configuring a campaign.",
+      };
+    } catch (error) {
+      console.error(
+        "[getHiringManagerAssessments] Failed to load Firebase catalogue",
+        error,
+      );
+      return {
+        assessments: [],
+        error:
+          "Assessment library could not be loaded. Refresh the page or sign in again.",
+      };
+    }
+  },
+);
+
+export async function getHiringManagerAssessments(
+  options: GetHiringManagerAssessmentsOptions = {},
+): Promise<{
   assessments: HiringManagerAssessment[];
   error: string | null;
 }> {
-  try {
-    const response = await fetchStrapi<StrapiAssessmentResponse>(
-      "/assessments?populate[config][populate]=*&filters[isActive][$eq]=true&sort[0]=order:asc&sort[1]=displayName:asc"
-    );
-    const normalizedAssessments = (response.data ?? [])
-      .map(normalizeAssessment)
-      .filter((assessment): assessment is HiringManagerAssessment => Boolean(assessment));
-
-    const assessments = await Promise.all(
-      normalizedAssessments.map(async (assessment) => {
-        try {
-          return {
-            ...assessment,
-            availableVersions: await getAssessmentVersions(assessment.slug),
-          };
-        } catch (error) {
-          console.warn(
-            `[getHiringManagerAssessments] Failed to load versions for ${assessment.slug}`,
-            error
-          );
-          return assessment;
-        }
-      })
-    );
-
-    if (assessments.length > 0) {
-      return { assessments, error: null };
-    }
-
-    return {
-      assessments: getFallbackAssessments(),
-      error:
-        "No active assessments came back from Strapi yet, so the portal is showing the default MVP assessment catalogue.",
-    };
-  } catch (error) {
-    console.error("[getHiringManagerAssessments] Failed to load Strapi assessments", error);
-    return {
-      assessments: getFallbackAssessments(),
-      error:
-        "Assessment library could not be loaded from Strapi, so the portal is showing the default MVP assessment catalogue. Check the backend is running, seeded, and the frontend has a Strapi API token or assessment read permission.",
-    };
-  }
+  return loadHiringManagerAssessmentsWithVersions(
+    options.includeVersions === true,
+  );
 }

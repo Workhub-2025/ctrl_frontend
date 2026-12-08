@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { RoleSchema, type IRole } from './role.types';
 import { AssessmentSchema, ProgresStatusSchema } from './assessments.types';
+import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '@/lib/security/password-policy';
 
 // Zod schema for Equality Monitoring Data
 export const EqualityMonitoringSchema = z.object({
@@ -27,6 +28,9 @@ export const EqualityMonitoringStateSchema = EqualityMonitoringSchema.extend({
     completed: z.boolean().optional(),
     completedAt: z.string().optional(),
     skipped: z.boolean().optional(),
+    voluntarySubmissionAcknowledged: z.boolean().optional(),
+    noticeVersion: z.string().optional(),
+    submittedAt: z.string().optional(),
 });
 
 // Type inference from schemas
@@ -35,8 +39,8 @@ export type EqualityMonitoringState = z.infer<typeof EqualityMonitoringStateSche
 
 // Zod schemas for runtime validation and type inference
 export const UserSchema = z.object({
-    id: z.union([z.number(), z.string()]), // Support both number and string IDs (Strapi v4/v5)
-    documentId: z.string().optional(), // Strapi v5 compatibility
+    id: z.union([z.number(), z.string()]),
+    documentId: z.string().optional(),
     username: z.string(),
     email: z.string().email('Invalid email format'),
     provider: z.string().optional(),
@@ -60,7 +64,8 @@ export const UserSchema = z.object({
     agreeToMarketing: z.boolean().optional().nullable().default(false),
     agreeToTerms: z.boolean().optional().nullable(),
     agreeToDataPrivacyPolicy: z.boolean().optional().nullable(),
-    privacyPolicyVersion: z.string().optional().default("1.0"),
+    privacyConsent: z.record(z.string(), z.unknown()).optional().nullable(),
+    privacyPolicyVersion: z.string().optional().default("2.1"),
 
     // Assessment related
     progresStatus: ProgresStatusSchema.optional().default("Not started"),
@@ -87,30 +92,6 @@ export const PublicUserSchema = UserSchema.omit({
     provider: true,
 });
 
-// Strapi auth user schema (what comes back from auth endpoints)
-export const StrapiAuthUserSchema = z.object({
-    id: z.union([z.number(), z.string()]),
-    documentId: z.string().optional(),
-    email: z.string().email(),
-    username: z.string(),
-    firstName: z.string().optional(),
-    lastName: z.string().optional(),
-    organization: z.string().optional(),
-    phone: z.string().optional(),
-    role: z.union([RoleSchema, z.number(), z.null()]).optional(),
-    confirmed: z.boolean().optional(),
-    blocked: z.boolean().optional(),
-    progresStatus: ProgresStatusSchema.optional(),
-    overallScore: z.number().optional(),
-    createdAt: z.union([z.string(), z.date()]).optional(),
-    updatedAt: z.union([z.string(), z.date()]).optional(),
-});
-
-export const StrapiAuthResponseSchema = z.object({
-    jwt: z.string(),
-    user: UserSchema,
-});
-
 export const LoginUserDataSchema = z.object({
     identifier: z.string().min(1, 'Email or username is required'), // email or username
     password: z.string().min(1, 'Password is required'),
@@ -120,7 +101,9 @@ export const LoginUserDataSchema = z.object({
 export const UserRegistrationSchema = z.object({
     username: z.string().min(3, 'Username must be at least 3 characters'),
     email: z.string().email('Invalid email format'),
-    password: z.string().min(8, 'Password must be at least 8 characters'),
+    password: z.string()
+        .min(PASSWORD_MIN_LENGTH, `Password must be at least ${PASSWORD_MIN_LENGTH} characters`)
+        .max(PASSWORD_MAX_LENGTH, `Password must be no more than ${PASSWORD_MAX_LENGTH} characters`),
     confirmPassword: z.string().optional(),
     firstName: z.string().min(1, 'First name is required'),
     lastName: z.string().min(1, 'Last name is required'),
@@ -132,7 +115,7 @@ export const UserRegistrationSchema = z.object({
         message: 'You must agree to the terms and conditions',
     }),
     agreeToDataPrivacyPolicy: z.boolean().refine(val => val === true, {
-        message: 'You must agree to the data privacy policy',
+        message: 'You must acknowledge the Candidate Privacy Notice',
     }),
     agreeToMarketing: z.boolean().optional().default(false),
 }).refine((data) => {
@@ -164,7 +147,9 @@ export const UserUpdateSchema = z.object({
 export const CreateUserDataSchema = z.object({
     username: z.string().min(3, 'Username must be at least 3 characters'),
     email: z.string().email('Invalid email format'),
-    password: z.string().min(8, 'Password must be at least 8 characters'),
+    password: z.string()
+        .min(PASSWORD_MIN_LENGTH, `Password must be at least ${PASSWORD_MIN_LENGTH} characters`)
+        .max(PASSWORD_MAX_LENGTH, `Password must be no more than ${PASSWORD_MAX_LENGTH} characters`),
     firstName: z.string().min(1, 'First name is required'),
     lastName: z.string().min(1, 'Last name is required'),
     organization: z.string().optional(),
@@ -200,8 +185,6 @@ export const UserProfileSchema = z.object({
 // Type inference from Zod schemas
 export type IUser = z.infer<typeof UserSchema>;
 export type IPublicUser = z.infer<typeof PublicUserSchema>;
-export type StrapiAuthUser = z.infer<typeof StrapiAuthUserSchema>;
-export type StrapiAuthResponse = z.infer<typeof StrapiAuthResponseSchema>;
 export type LoginUserData = z.infer<typeof LoginUserDataSchema>;
 export type UserRegistrationData = z.infer<typeof UserRegistrationSchema>;
 export type UserUpdateData = z.infer<typeof UserUpdateSchema>;
@@ -327,14 +310,6 @@ export const safeValidatePublicUser = (data: unknown): { success: true; data: IP
     }
 };
 
-export const validateStrapiAuthUser = (data: unknown): StrapiAuthUser => {
-    return StrapiAuthUserSchema.parse(data);
-};
-
-export const validateStrapiAuthResponse = (data: unknown): StrapiAuthResponse => {
-    return StrapiAuthResponseSchema.parse(data);
-};
-
 export const validateLoginUserData = (data: unknown): LoginUserData => {
     return LoginUserDataSchema.parse(data);
 };
@@ -370,14 +345,6 @@ export const safeParseUser = (data: unknown) => {
 
 export const safeParsePublicUser = (data: unknown) => {
     return PublicUserSchema.safeParse(data);
-};
-
-export const safeParseStrapiAuthUser = (data: unknown) => {
-    return StrapiAuthUserSchema.safeParse(data);
-};
-
-export const safeParseStrapiAuthResponse = (data: unknown) => {
-    return StrapiAuthResponseSchema.safeParse(data);
 };
 
 export const safeParseLoginUserData = (data: unknown) => {

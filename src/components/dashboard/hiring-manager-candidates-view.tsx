@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import {
   Select,
   SelectContent,
@@ -14,35 +13,51 @@ import {
 } from "@/components/ui/select";
 import {
   ArrowRight,
-  RefreshCw,
-  Users,
-  Keyboard,
-  ClipboardList,
-  BrainCircuit,
-  PhoneCall,
-  FileQuestion,
+  BriefcaseBusiness,
   CheckCircle2,
-  Clock3,
+  RefreshCw,
   Search,
+  Share2,
+  UserRoundCheck,
+  Users,
+  XCircle,
 } from "lucide-react";
 import { useHiringManagerPortal } from "@/hooks/use-hiring-manager-portal";
+import { getAssessmentCatalogueIcon } from "@/assessments/plugins/display";
 import type {
   HiringManagerCampaignDetail,
   HiringManagerAssessmentResult,
 } from "@/services/hiring-manager-portal-client.service";
 import { HiringManagerPageHeader } from "@/components/dashboard/hiring-manager-page-header";
-import { PortalStatTile } from "@/components/dashboard/portal/portal-ui";
+import { HmErrorBanner, HmRefreshButton } from "@/components/dashboard/hiring-manager-portal-ui";
 import {
-  portalAlertErrorClass,
+  PortalEmptyState,
+  PortalPanel,
+  PortalStatTile,
+} from "@/components/dashboard/portal/portal-ui";
+import {
+  HmCandidateCardSkeleton,
+  PortalSkeletonRegion,
+} from "@/components/dashboard/portal/portal-skeletons";
+import {
   portalBadgeClass,
+  portalCssHoverTooltipClass,
   portalIconWrapLgClass,
-  portalPanelClass,
+  portalInputClass,
+  portalLabelClass,
+  portalPanelBorderClass,
   portalPanelElevatedClass,
   portalProgressBarClass,
 } from "@/components/dashboard/portal/portal-design-tokens";
 import { cn } from "@/lib/utils";
 import { getHmAssessmentItemStatus } from "@/lib/assessment-result-status";
-import { isKnownAssessmentSlug, normalizeAssessmentSlugInput, normalizeSlug, resolveAssessmentSlug } from "@/lib/assessment-slug";
+import {
+  buildCompositeStackEntries,
+  type CompositeStackEntry,
+} from "@/lib/hiring-manager/campaign-stack-score";
+import { computeWeightedCompositeScore } from "@/lib/hiring-manager/composite-score";
+import { findAssessmentResultForStackEntry, getAssessmentKey } from "@/lib/hiring-manager/assessment-matching";
+import { getCandidateAssessmentProgress } from "@/lib/hiring-manager/session-completion";
 
 type CandidateRow = {
   id: string;
@@ -59,8 +74,10 @@ type CandidateRow = {
   completion: number;
   results: HiringManagerAssessmentResult[];
   assessmentStack: string[];
-  overallScore: number;
-  weights: Record<string, number>;
+  overallScore: number | null;
+  stackEntries: CompositeStackEntry[];
+  hmDecision: "pending" | "approved" | "rejected";
+  clientOutcome: "pending_review" | "reviewed" | "progressed" | "hired" | "rejected" | null;
 };
 
 function buildCandidateRows(campaigns: HiringManagerCampaignDetail[]): CandidateRow[] {
@@ -75,12 +92,10 @@ function buildCandidateRows(campaigns: HiringManagerCampaignDetail[]): Candidate
         results.length,
         1
       );
-      const completedAssessments = new Set(
-        results
-          .filter((result) => result.completedAt || result.numericScore !== null)
-          .map((result) => result.id || result.assessment)
-      ).size;
-      const totalAssessments = Math.max(assessmentCount, results.length, 1);
+      const {
+        completed: completedAssessments,
+        total: totalAssessments,
+      } = getCandidateAssessmentProgress({ results }, assessmentCount);
       const completion = Math.round((completedAssessments / totalAssessments) * 100);
       const progress =
         completedAssessments >= totalAssessments
@@ -89,22 +104,13 @@ function buildCandidateRows(campaigns: HiringManagerCampaignDetail[]): Candidate
             ? "in_progress"
             : "not_started";
 
-      // Calculate overall weighted score using campaign weights
-      const weights = getCampaignWeights(
-        candidate.assessmentStack ?? campaign.assessmentStack ?? [],
-        campaign.assessmentSettings
-      );
-      
-      let overallScore = 0;
       const expectedAssessments = candidate.assessmentStack ?? campaign.assessmentStack ?? [];
-      expectedAssessments.forEach((name) => {
-        const weight = weights[name] ?? 0;
-        const result = results.find((r) => isSameAssessment(name, r.assessment));
-        if (result && result.numericScore !== null) {
-          overallScore += (result.numericScore * weight) / 100;
-        }
+      const stackEntries = buildCompositeStackEntries({
+        assessmentStack: expectedAssessments,
+        assessmentSettings: campaign.assessmentSettings,
+        resolvedStackSummary: campaign.resolvedStackSummary,
       });
-      const roundedOverallScore = Math.round(overallScore);
+      const overallScore = computeWeightedCompositeScore(stackEntries, results);
 
       rows.push({
         id: candidate.id,
@@ -120,9 +126,11 @@ function buildCandidateRows(campaigns: HiringManagerCampaignDetail[]): Candidate
         totalAssessments,
         completion,
         results,
-        assessmentStack: candidate.assessmentStack ?? campaign.assessmentStack ?? [],
-        overallScore: roundedOverallScore,
-        weights,
+        assessmentStack: expectedAssessments,
+        overallScore,
+        stackEntries,
+        hmDecision: candidate.hmDecision ?? "pending",
+        clientOutcome: candidate.clientReviewStatus ?? null,
       });
     }
   }
@@ -150,6 +158,21 @@ function progressLabel(progress: CandidateRow["progress"]) {
   }
 }
 
+function hmDecisionLabel(decision: CandidateRow["hmDecision"]) {
+  if (decision === "approved") return "Moved forward by hiring manager";
+  if (decision === "rejected") return "Rejected by hiring manager";
+  return "HM decision pending";
+}
+
+function clientOutcomeLabel(outcome: CandidateRow["clientOutcome"]) {
+  if (outcome === "pending_review") return "Awaiting client review";
+  if (outcome === "reviewed") return "Reviewed by client";
+  if (outcome === "progressed") return "Progressed by client";
+  if (outcome === "hired") return "Hired by client";
+  if (outcome === "rejected") return "Rejected by client";
+  return "Not shared with client";
+}
+
 export function HiringManagerCandidatesView() {
   const { campaignDetails: campaigns, error, lastRefreshAt, loading, loadOverview } =
     useHiringManagerPortal();
@@ -157,6 +180,7 @@ export function HiringManagerCandidatesView() {
   const [campaignFilter, setCampaignFilter] = useState("all");
   const [sessionFilter, setSessionFilter] = useState("all");
   const [progressFilter, setProgressFilter] = useState("all");
+  const [outcomeFilter, setOutcomeFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
 
   const handleRefresh = async () => {
@@ -196,30 +220,32 @@ export function HiringManagerCandidatesView() {
         const matchesCampaign = campaignFilter === "all" || candidate.campaignName === campaignFilter;
         const matchesSession = sessionFilter === "all" || candidate.sessionName === sessionFilter;
         const matchesProgress = progressFilter === "all" || candidate.progress === progressFilter;
+        const matchesOutcome = outcomeFilter === "all" ||
+          (outcomeFilter === "not_shared" ? candidate.clientOutcome === null : candidate.clientOutcome === outcomeFilter);
         const matchesSearch = !searchQuery.trim() ||
           candidate.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
           (candidate.email ?? "").toLowerCase().includes(searchQuery.toLowerCase());
-        return matchesCampaign && matchesSession && matchesProgress && matchesSearch;
+        return matchesCampaign && matchesSession && matchesProgress && matchesOutcome && matchesSearch;
       }),
-    [campaignFilter, candidates, progressFilter, sessionFilter, searchQuery]
+    [campaignFilter, candidates, outcomeFilter, progressFilter, sessionFilter, searchQuery]
   );
 
   const stats = useMemo(() => {
-    let completed = 0;
-    let inProgress = 0;
-    let notStarted = 0;
+    let awaitingDecision = 0;
+    let shared = 0;
+    let finalOutcomes = 0;
 
     for (const c of candidates) {
-      if (c.progress === "completed") completed++;
-      else if (c.progress === "in_progress") inProgress++;
-      else notStarted++;
+      if (c.progress === "completed" && c.hmDecision === "pending") awaitingDecision++;
+      if (c.clientOutcome) shared++;
+      if (c.clientOutcome === "hired" || c.clientOutcome === "rejected") finalOutcomes++;
     }
 
     return {
       total: candidates.length,
-      completed,
-      inProgress,
-      notStarted,
+      awaitingDecision,
+      shared,
+      finalOutcomes,
     };
   }, [candidates]);
 
@@ -232,11 +258,7 @@ export function HiringManagerCandidatesView() {
         icon={Users}
       />
 
-      {error && (
-        <p className={cn(portalAlertErrorClass, "text-xs leading-5")}>
-          {error}
-        </p>
-      )}
+      {error ? <HmErrorBanner>{error}</HmErrorBanner> : null}
 
       {/* Stats Summary Widget Row */}
       <div className="grid gap-4 grid-cols-2 md:grid-cols-4">
@@ -247,50 +269,48 @@ export function HiringManagerCandidatesView() {
           icon={Users}
         />
         <PortalStatTile
-          label="Completed"
-          value={stats.completed}
-          detail={
-            stats.total > 0
-              ? `${Math.round((stats.completed / stats.total) * 100)}% completion rate`
-              : "ready for review"
-          }
-          icon={CheckCircle2}
+          label="Awaiting HM decision"
+          value={stats.awaitingDecision}
+          detail="completed assessments to review"
+          icon={UserRoundCheck}
         />
         <PortalStatTile
-          label="In Progress"
-          value={stats.inProgress}
-          detail="active evaluation sessions"
-          icon={RefreshCw}
+          label="Shared with client"
+          value={stats.shared}
+          detail="explicitly progressed by HM"
+          icon={Share2}
         />
         <PortalStatTile
-          label="Not Started"
-          value={stats.notStarted}
-          detail="awaiting first assessment"
-          icon={Clock3}
+          label="Final outcomes"
+          value={stats.finalOutcomes}
+          detail="hired or rejected by client"
+          icon={BriefcaseBusiness}
         />
       </div>
 
       {/* Unified Search & Filters Card */}
-      <Card className={cn(portalPanelElevatedClass, "border-white/10")}>
-        <CardContent className="p-4 space-y-4">
+      <PortalPanel className="space-y-4">
           <div className="flex flex-col gap-4 md:flex-row md:items-end">
             {/* Search Input */}
             <div className="flex-1 space-y-2">
-              <p className="text-xs font-semibold uppercase text-slate-500 tracking-wider">Search</p>
+              <label htmlFor="hm-candidate-search" className={portalLabelClass}>Search</label>
               <div className="relative">
-                <Search className="absolute left-3 top-3 h-4 w-4 text-slate-500" />
+                <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
                 <input
+                  id="hm-candidate-search"
                   type="text"
-                  placeholder="Search candidate by name or email..."
+                  name="candidate-search"
+                  autoComplete="off"
+                  placeholder="Search by name or email…"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full h-10 pl-9 pr-4 rounded-md border border-white/10 bg-white/[0.03] text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-primary/50 transition-colors"
+                  className={cn(portalInputClass, "h-10 w-full pl-9 pr-4 text-sm text-foreground placeholder:text-muted-foreground")}
                 />
               </div>
             </div>
 
             {/* Select Filters */}
-            <div className="grid gap-3 sm:grid-cols-3 flex-[2] md:flex-[3]">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4 flex-[2] md:flex-[3]">
               <FilterSelect
                 label="Campaign"
                 allLabel="All campaigns"
@@ -300,6 +320,20 @@ export function HiringManagerCandidatesView() {
                   setSessionFilter("all");
                 }}
                 options={campaignOptions}
+              />
+              <FilterSelect
+                label="Outcome"
+                allLabel="All outcomes"
+                value={outcomeFilter}
+                onChange={setOutcomeFilter}
+                options={[
+                  { label: "Not shared", value: "not_shared" },
+                  { label: "Pending client review", value: "pending_review" },
+                  { label: "Reviewed", value: "reviewed" },
+                  { label: "Progressed", value: "progressed" },
+                  { label: "Hired", value: "hired" },
+                  { label: "Rejected", value: "rejected" },
+                ]}
               />
               <FilterSelect
                 label="Session"
@@ -323,9 +357,9 @@ export function HiringManagerCandidatesView() {
           </div>
 
           {/* Active Filters Summary */}
-          {(campaignFilter !== "all" || sessionFilter !== "all" || progressFilter !== "all" || searchQuery !== "") && (
-            <div className="flex items-center justify-between border-t border-white/5 pt-3">
-              <p className="text-xs text-slate-500">
+          {(campaignFilter !== "all" || sessionFilter !== "all" || progressFilter !== "all" || outcomeFilter !== "all" || searchQuery !== "") && (
+            <div className="flex items-center justify-between border-t border-border/60 pt-3">
+              <p className="text-xs text-muted-foreground">
                 Found {filteredCandidates.length} matches of {candidates.length} total candidates
               </p>
               <Button
@@ -335,16 +369,16 @@ export function HiringManagerCandidatesView() {
                   setCampaignFilter("all");
                   setSessionFilter("all");
                   setProgressFilter("all");
+                  setOutcomeFilter("all");
                   setSearchQuery("");
                 }}
-                className="h-8 text-xs text-red-400 hover:text-red-300 hover:bg-red-500/10"
+                className="h-8 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
               >
                 Reset Filters
               </Button>
             </div>
           )}
-        </CardContent>
-      </Card>
+        </PortalPanel>
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-xs leading-5 text-muted-foreground">
@@ -352,35 +386,33 @@ export function HiringManagerCandidatesView() {
             ? `Last refresh: ${new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(lastRefreshAt))}`
             : "Not refreshed yet"}
         </p>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => void handleRefresh()}
-          disabled={isRefreshing}
-          className="w-fit hover:!bg-white/10 hover:!text-white dark:hover:!bg-white/[0.08] dark:hover:!text-white transition-colors"
-        >
-          <RefreshCw className={`mr-2 h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`} />
-          Refresh
-        </Button>
+        <HmRefreshButton onClick={() => void handleRefresh()} loading={isRefreshing} />
       </div>
 
       {/* Candidate List Container */}
       <div className="grid gap-4">
-        {filteredCandidates.length === 0 ? (
-          <Card className="rounded-[1.25rem] border border-dashed border-border bg-card shadow-sm dark:border-white/10 dark:bg-[#080c16]/50 dark:shadow-none">
-            <CardContent className="p-6 text-sm text-center leading-6 text-muted-foreground">
-              {candidates.length === 0
-                ? "No candidates have joined a campaign session yet."
-                : "No candidate sessions match the current filters."}
-            </CardContent>
-          </Card>
+        {loading && lastRefreshAt === null && campaigns.length === 0 ? (
+          <PortalSkeletonRegion label="Loading candidates…" className="grid gap-4">
+            <HmCandidateCardSkeleton />
+            <HmCandidateCardSkeleton />
+            <HmCandidateCardSkeleton />
+          </PortalSkeletonRegion>
+        ) : filteredCandidates.length === 0 ? (
+          <PortalEmptyState
+            icon={Users}
+            title={candidates.length === 0 ? "No candidates yet" : "No matches"}
+            description={
+              candidates.length === 0
+                ? "Candidates appear here after they join a campaign session."
+                : "Adjust filters or clear the search term to see more results."
+            }
+          />
         ) : (
           filteredCandidates.map((candidate) => (
-            <Card
+            <PortalPanel
               key={`${candidate.campaignId}-${candidate.candidateSessionId}`}
-              className={cn(portalPanelClass, "rounded-2xl shadow-lg transition-all duration-300 hover:border-primary/30")}
+              className="space-y-5"
             >
-              <CardContent className="p-5 space-y-5">
                 {/* Top Section: Avatar, Meta Info, and Actions */}
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-center gap-3">
@@ -389,17 +421,17 @@ export function HiringManagerCandidatesView() {
                     </div>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="text-base font-bold text-white tracking-tight leading-snug">
+                        <h2 className="text-base font-bold text-foreground tracking-tight leading-snug">
                           {candidate.name}
                         </h2>
                         <Badge className={cn(portalBadgeClass, "pointer-events-none border-none text-[10px] font-semibold")}>
                           {progressLabel(candidate.progress)}
                         </Badge>
                       </div>
-                      <p className="text-xs text-slate-400 mt-0.5 break-all font-medium">
+                      <p className="text-xs text-muted-foreground mt-0.5 break-all font-medium">
                         {candidate.email || "Email not available"}
                       </p>
-                      <p className="text-[10px] text-slate-500 mt-1 font-semibold tracking-wide uppercase">
+                      <p className={cn(portalLabelClass, "mt-1 text-[10px]")}>
                         {candidate.campaignName} · {candidate.sessionName}
                       </p>
                     </div>
@@ -407,16 +439,19 @@ export function HiringManagerCandidatesView() {
 
                   <div className="flex items-center justify-between gap-5 sm:justify-end shrink-0">
                     {/* Completion stats */}
-                    <div className="text-right border-r border-white/5 pr-4">
-                      <p className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">Completed</p>
-                      <p className="text-sm font-extrabold text-white tabular-nums">
+                    <div className="text-right border-r border-border/60 pr-4">
+                      <p className={cn(portalLabelClass, "text-[10px]")}>Completed</p>
+                      <p className="text-sm font-extrabold text-foreground tabular-nums">
                         {candidate.completedAssessments}/{candidate.totalAssessments} Done
                       </p>
                     </div>
 
                     <Button
                       variant="outline"
-                      className="group h-9 rounded-xl border-white/10 bg-white/[0.02] px-4 text-xs font-semibold text-slate-200 hover:!bg-white/10 hover:!text-white dark:hover:!bg-white/[0.08] dark:hover:!text-white transition-colors hover:border-primary/30"
+                      className={cn(
+                        portalInputClass,
+                        "group h-9 rounded-xl bg-background/50 px-4 text-xs font-semibold text-foreground transition-colors hover:!bg-muted hover:!text-foreground hover:border-primary/30"
+                      )}
                       asChild
                     >
                       <Link href={`/hiring-manager-dashboard/candidates/${candidate.candidateSessionId}/?campaignId=${candidate.campaignId}&candidateSessionId=${candidate.candidateSessionId}`}>
@@ -427,18 +462,33 @@ export function HiringManagerCandidatesView() {
                   </div>
                 </div>
 
+                <ol className="grid gap-2 border-t border-border pt-4 md:grid-cols-3" aria-label="Candidate decision journey">
+                  <li className="flex min-w-0 items-start gap-3 rounded-md bg-muted/40 p-3">
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                    <div><p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Assessment</p><p className="mt-0.5 text-sm font-medium text-foreground">{progressLabel(candidate.progress)}</p></div>
+                  </li>
+                  <li className="flex min-w-0 items-start gap-3 rounded-md bg-muted/40 p-3">
+                    {candidate.hmDecision === "rejected" ? <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden="true" /> : <UserRoundCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />}
+                    <div><p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">HM decision</p><p className="mt-0.5 text-sm font-medium text-foreground">{hmDecisionLabel(candidate.hmDecision)}</p></div>
+                  </li>
+                  <li className="flex min-w-0 items-start gap-3 rounded-md bg-muted/40 p-3">
+                    {candidate.clientOutcome === "hired" ? <BriefcaseBusiness className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" /> : candidate.clientOutcome === "rejected" ? <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden="true" /> : <Share2 className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />}
+                    <div><p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Client outcome</p><p className="mt-0.5 text-sm font-medium text-foreground">{clientOutcomeLabel(candidate.clientOutcome)}</p></div>
+                  </li>
+                </ol>
+
                 {/* Redesigned Performance breakdown segment tracks */}
-                <div className="space-y-4 pt-4 border-t border-white/5">
+                <div className="space-y-4 border-t border-border/60 pt-4">
                   {/* Overall Weighted Score Bar — shown first */}
-                  {candidate.completedAssessments > 0 && (
+                  {candidate.completedAssessments > 0 && candidate.overallScore !== null && (
                     <div className="relative group space-y-2">
-                      <div className="flex items-center justify-between text-xs text-slate-400">
-                        <span className="font-medium text-slate-300">Overall weighted score</span>
-                        <span className="font-extrabold text-indigo-400 tabular-nums">
+                      <div className="flex items-center justify-between text-xs text-muted-foreground">
+                        <span className="font-medium text-foreground">Overall weighted score</span>
+                        <span className="font-extrabold text-primary tabular-nums">
                           {candidate.overallScore}%
                         </span>
                       </div>
-                      <div className="h-3 w-full rounded-full bg-white/5 overflow-hidden border border-white/5">
+                      <div className="h-3 w-full overflow-hidden rounded-full border border-border/60 bg-muted">
                         <div
                           className={portalProgressBarClass}
                           style={{ width: `${candidate.overallScore}%` }}
@@ -446,38 +496,39 @@ export function HiringManagerCandidatesView() {
                       </div>
 
                       {/* Tooltip with weighted score breakdown */}
-                      <div className="ctrl-tooltip absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-64 p-3 rounded-xl border backdrop-blur-md text-sm hidden group-hover:block z-50 pointer-events-none before:content-[''] before:absolute before:top-full before:left-1/2 before:-translate-x-1/2 before:border-4 before:border-transparent before:border-t-slate-950">
-                        <p className="ctrl-tooltip-title font-bold mb-2">Weighted Score Breakdown</p>
+                      <div className={cn(portalCssHoverTooltipClass, "w-64")}>
+                        <p className="mb-2 text-sm font-semibold text-foreground">Weighted score breakdown</p>
                         <div className="space-y-1.5">
-                          {candidate.assessmentStack.map((name) => {
-                            const weight = candidate.weights[name] ?? 0;
-                            const result = candidate.results.find((r) => isSameAssessment(name, r.assessment));
+                          {candidate.stackEntries.map((entry) => {
+                            const result = findAssessmentResultForStackEntry(entry, candidate.results);
                             const itemStatus = getHmAssessmentItemStatus(result);
                             const isCompleted = itemStatus === "completed";
                             const isAbandoned = itemStatus === "abandoned";
                             const score = result?.numericScore ?? 0;
-                            const contribution = isCompleted ? parseFloat(((score * weight) / 100).toFixed(1)) : 0;
+                            const contribution = isCompleted
+                              ? parseFloat(((score * entry.weight) / 100).toFixed(1))
+                              : 0;
 
                             return (
-                              <div key={name} className="flex justify-between items-center text-xs">
+                              <div key={entry.displayName} className="flex justify-between items-center text-xs">
                                 <div className="flex flex-col min-w-0">
-                                  <span className="ctrl-tooltip-muted font-medium truncate">{name}</span>
-                                  <span className="ctrl-tooltip-subtle text-[0.625rem] font-semibold">Weight: {weight}%</span>
+                                  <span className="break-words font-medium text-foreground">{entry.displayName}</span>
+                                  <span className="text-[0.625rem] font-semibold text-muted-foreground">Weight: {entry.weight}%</span>
                                 </div>
                                 <div className="text-right pl-2 shrink-0">
-                                  <span className="ctrl-tooltip-muted font-semibold">
+                                  <span className="font-semibold text-foreground">
                                     {isAbandoned ? "Abandoned" : isCompleted ? `${score}%` : "Pending"}
                                   </span>
                                   {isCompleted && (
-                                    <span className="ctrl-tooltip-accent text-[0.625rem] font-bold ml-1.5">(+{contribution}%)</span>
+                                    <span className="ml-1.5 text-[0.625rem] font-bold text-primary">(+{contribution}%)</span>
                                   )}
                                 </div>
                               </div>
                             );
                           })}
-                          <div className="ctrl-tooltip-divider border-t pt-1.5 mt-1.5 flex justify-between items-center text-xs font-bold">
-                            <span>Total Weighted Score</span>
-                            <span className="ctrl-tooltip-accent">{candidate.overallScore}%</span>
+                          <div className="mt-1.5 flex items-center justify-between border-t border-border/60 pt-1.5 text-xs font-bold text-foreground">
+                            <span>Total weighted score</span>
+                            <span className="text-primary">{candidate.overallScore}%</span>
                           </div>
                         </div>
                       </div>
@@ -486,84 +537,112 @@ export function HiringManagerCandidatesView() {
 
                   {/* Segmented per-assessment scores bar — shown second */}
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between text-xs text-slate-400">
+                    <div className="flex items-center justify-between text-xs text-muted-foreground">
                       <span className="font-medium">Assessment performance breakdown</span>
-                      <span className="font-semibold text-white tabular-nums">
+                      <span className="font-semibold text-foreground tabular-nums">
                         Hover segments for detailed scores
                       </span>
                     </div>
                     <div className="h-3 w-full flex gap-1.5 overflow-visible">
                       {(() => {
-                        const resultsMap = new Map(
-                          (candidate.results || []).map((r) => [r.assessment.toLowerCase(), r])
-                        );
-
-                        const expectedAssessments = candidate.assessmentStack || [];
-                        return expectedAssessments.map((stackName, idx) => {
-                          const matchedResult = resultsMap.get(stackName.toLowerCase());
+                        const expectedAssessments = candidate.stackEntries;
+                        return expectedAssessments.map((entry, idx) => {
+                          const stackName = entry.displayName;
+                          const matchedResult = findAssessmentResultForStackEntry(entry, candidate.results);
                           const itemStatus = getHmAssessmentItemStatus(matchedResult);
                           const isCompleted = itemStatus === "completed";
                           const isAbandoned = itemStatus === "abandoned";
                           const scoreValue = matchedResult?.numericScore ?? 0;
                           const key = getAssessmentKey(stackName, matchedResult);
 
-                          const colorClass = isAbandoned ? "bg-orange-500" : "bg-primary";
+                          const colorClass = isAbandoned ? "bg-warning" : "bg-primary";
 
                           // Tooltip metrics content
                           let metricsContent = null;
                           if (isCompleted && matchedResult) {
+                            const rawFlag = matchedResult.metrics?.criticalFlagCount;
+                            const flagCount =
+                              typeof rawFlag === "number"
+                                ? rawFlag
+                                : Array.isArray(matchedResult.metrics?.criticalFlags)
+                                  ? matchedResult.metrics.criticalFlags.length
+                                  : null;
                             if (key === "typing") {
+                              const wpm = Number(
+                                matchedResult.wpm ?? matchedResult.metrics?.wpm ?? 0,
+                              );
+                              const accuracy = Number(
+                                matchedResult.accuracy ?? matchedResult.metrics?.accuracy ?? 0,
+                              );
                               metricsContent = (
-                                <span>{matchedResult.wpm ?? 0} WPM · {Math.round(matchedResult.accuracy ?? 0)}% Acc</span>
+                                <span>
+                                  {wpm} WPM · {Math.round(accuracy)}% Acc
+                                </span>
                               );
                             } else if (key === "prioritisation" && matchedResult.metrics) {
-                              const m = matchedResult.metrics as any;
+                              const m = matchedResult.metrics as Record<string, unknown>;
                               metricsContent = (
-                                <span>High: {Math.round(m.highPriorityAccuracy ?? 0)}% · Mid: {Math.round(m.mediumPriorityAccuracy ?? 0)}% · Low: {Math.round(m.lowPriorityAccuracy ?? 0)}%</span>
+                                <span>High: {Math.round(Number(m.highPriorityAccuracy ?? 0))}% · Mid: {Math.round(Number(m.mediumPriorityAccuracy ?? 0))}% · Low: {Math.round(Number(m.lowPriorityAccuracy ?? 0))}%</span>
                               );
                             } else if (key === "situational-judgement" && matchedResult.metrics) {
-                              const m = matchedResult.metrics as any;
+                              const m = matchedResult.metrics as Record<string, unknown>;
                               metricsContent = (
-                                <span>Band: {m.decisionBand ?? "—"} · Flags: {Number(m.materialRiskFlagCount ?? 0) + Number(m.moderateRiskFlagCount ?? 0)}</span>
+                                <span>Flags: {Number(m.materialRiskFlagCount ?? flagCount ?? 0)}</span>
                               );
-                            } else if (key === "call-simulation" && typeof matchedResult.durationSeconds === 'number') {
+                            } else if (key === "short-term-memory" && matchedResult.metrics) {
+                              const m = matchedResult.metrics as Record<string, unknown>;
                               metricsContent = (
-                                <span>Duration: {Math.round(matchedResult.durationSeconds / 60)}m {matchedResult.durationSeconds % 60}s</span>
+                                <span>
+                                  Recall: {Math.round(Number(m.factRecallAccuracy ?? 0))}% · Critical:{" "}
+                                  {Math.round(Number(m.criticalFactAccuracy ?? 0))}%
+                                </span>
                               );
+                            } else if (key === "call-simulation") {
+                              metricsContent = (
+                                <span>
+                                  Score: {scoreValue}%
+                                  {flagCount != null ? ` · Flags: ${flagCount}` : ""}
+                                </span>
+                              );
+                            } else if (flagCount != null) {
+                              metricsContent = <span>Critical flags: {flagCount}</span>;
                             }
                           }
 
                           return (
                             <div
                               key={`${stackName}-${idx}`}
-                              className="relative group flex-1 h-full bg-white/[0.04] border border-white/10 rounded-full overflow-visible"
+                              className={cn(
+                                "relative group flex-1 h-full overflow-visible rounded-full border bg-muted/30",
+                                portalPanelBorderClass
+                              )}
                             >
                               {/* Inner filled score bar */}
                               <div
-                                className={`h-full ${colorClass} transition-all duration-500 rounded-full`}
+                                className={`h-full ${colorClass} rounded-full transition-[width] duration-500`}
                                 style={{ width: `${isAbandoned ? 100 : isCompleted ? scoreValue : 0}%` }}
                               />
                                               {/* Tooltip */}
-                              <div className="ctrl-tooltip absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-56 p-3 rounded-xl border backdrop-blur-md text-sm hidden group-hover:block z-50 pointer-events-none before:content-[''] before:absolute before:top-full before:left-1/2 before:-translate-x-1/2 before:border-4 before:border-transparent before:border-t-slate-950">
-                                <p className="ctrl-tooltip-title font-bold mb-1">{stackName}</p>
+                              <div className={cn(portalCssHoverTooltipClass, "w-56")}>
+                                <p className="mb-1 text-sm font-semibold text-foreground">{stackName}</p>
                                 {isAbandoned ? (
-                                  <p className="ctrl-tooltip-warning italic text-xs">
+                                  <p className="text-xs italic text-warning">
                                     Abandoned — contact the candidate to find out what happened.
                                   </p>
                                 ) : isCompleted && matchedResult ? (
                                   <div className="space-y-1">
-                                    <div className="flex justify-between items-center text-xs">
-                                      <span className="ctrl-tooltip-muted font-medium">Assessment Score</span>
-                                      <span className="ctrl-tooltip-title font-extrabold">{scoreValue}%</span>
+                                    <div className="flex items-center justify-between text-xs">
+                                      <span className="font-medium text-muted-foreground">Assessment score</span>
+                                      <span className="font-extrabold text-foreground">{scoreValue}%</span>
                                     </div>
                                     {metricsContent && (
-                                      <div className="ctrl-tooltip-divider border-t pt-1 mt-1 text-xs font-semibold">
+                                      <div className="mt-1 border-t border-border/60 pt-1 text-xs font-semibold text-foreground">
                                         {metricsContent}
                                       </div>
                                     )}
                                   </div>
                                 ) : (
-                                  <p className="ctrl-tooltip-warning italic text-xs">Awaiting completion (Pending)</p>
+                                  <p className="text-xs italic text-warning">Awaiting completion (Pending)</p>
                                 )}
                               </div>
                             </div>
@@ -574,92 +653,12 @@ export function HiringManagerCandidatesView() {
                   </div>
                 </div>
 
-              </CardContent>
-            </Card>
+            </PortalPanel>
           ))
         )}
       </div>
     </div>
   );
-}
-
-function getAssessmentKey(value?: string | null, result?: any) {
-  const slug = normalizeSlug(value);
-  if (isKnownAssessmentSlug(slug)) return slug;
-
-  const resolved = resolveAssessmentSlug(value, result);
-  if (resolved) return resolved;
-
-  if (result) {
-    if (typeof result.wpm === "number" || typeof result.accuracy === "number") {
-      return "typing";
-    }
-    if (typeof result.durationSeconds === "number") {
-      return "call-simulation";
-    }
-  }
-
-  return "";
-}
-
-function getAssessmentIcon(name: string) {
-  const lowercase = name.toLowerCase();
-  if (lowercase.includes("typing")) {
-    return Keyboard;
-  }
-  if (lowercase.includes("prioriti") || lowercase.includes("order")) {
-    return ClipboardList;
-  }
-  if (lowercase.includes("judgement") || lowercase.includes("sjt") || lowercase.includes("behavior")) {
-    return BrainCircuit;
-  }
-  if (lowercase.includes("call") || lowercase.includes("audio") || lowercase.includes("simulat")) {
-    return PhoneCall;
-  }
-  return FileQuestion;
-}
-
-function buildEqualWeights(assessmentStack: string[]) {
-  if (assessmentStack.length === 0) return {};
-  const baseWeight = Math.floor(100 / assessmentStack.length);
-  const remainder = 100 - baseWeight * assessmentStack.length;
-  return assessmentStack.reduce<Record<string, number>>((weights, name, index) => {
-    weights[name] = baseWeight + (index < remainder ? 1 : 0);
-    return weights;
-  }, {});
-}
-
-function getCampaignWeights(
-  assessmentStack: string[],
-  assessmentSettings?: Record<string, unknown> | null
-) {
-  const rawWeights =
-    assessmentSettings &&
-    typeof assessmentSettings.weights === "object" &&
-    assessmentSettings.weights !== null &&
-    !Array.isArray(assessmentSettings.weights)
-      ? (assessmentSettings.weights as Record<string, unknown>)
-      : null;
-
-  if (!rawWeights) return buildEqualWeights(assessmentStack);
-
-  return assessmentStack.reduce<Record<string, number>>((weights, assessmentName) => {
-    const matchedEntry = Object.entries(rawWeights).find(([key]) => isSameAssessment(assessmentName, key));
-    const numericValue = matchedEntry ? Number(matchedEntry[1]) : Number.NaN;
-    weights[assessmentName] = Number.isFinite(numericValue) ? numericValue : 0;
-    return weights;
-  }, {});
-}
-
-function isSameAssessment(expectedName?: string | null, resultName?: string | null) {
-  const expectedKey = getAssessmentKey(expectedName);
-  const resultKey = getAssessmentKey(resultName);
-
-  if (expectedKey && resultKey) return expectedKey === resultKey;
-
-  const expected = normalizeAssessmentSlugInput(expectedName);
-  const result = normalizeAssessmentSlugInput(resultName);
-  return (expected && result) ? (expected.includes(result) || result.includes(expected)) : false;
 }
 
 function FilterSelect({
@@ -677,9 +676,9 @@ function FilterSelect({
 }) {
   return (
     <div className="space-y-2">
-      <p className="text-xs font-medium uppercase text-slate-500">{label}</p>
+      <p className={portalLabelClass}>{label}</p>
       <Select value={value} onValueChange={onChange}>
-        <SelectTrigger className="h-10 rounded-md border-white/10 bg-white/[0.03] text-slate-100 hover:bg-white/[0.06] hover:text-white transition-colors">
+        <SelectTrigger className={cn(portalInputClass, "h-10 text-foreground transition-colors hover:bg-muted hover:text-foreground")}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

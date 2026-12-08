@@ -1,47 +1,61 @@
 import { NextResponse } from "next/server";
-import { postStrapiAuth } from "@/lib/auth/strapi-public-auth";
-import { logAuthAuditEvent } from "@/lib/security/audit-log";
-import { applyRateLimit, extractClientIp } from "@/lib/security/api-rate-limit";
+
+import { createDomainApi } from "@/lib/domain-api";
+import { parseInvitationEmail } from "@/lib/firebase-provisioning-contracts";
+import {
+  accountProvisioningRateLimit,
+  rejectRateLimitedMutation,
+} from "@/lib/security/api-rate-limit";
 import { rejectCrossOriginRequest } from "@/lib/security/origin-guard";
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_BODY_BYTES = 2_000;
 
+/**
+ * Starts a CTRL password reset. domainApi emails a CTRL-branded link to
+ * /auth/reset-password. The answer is the same whether or not the email has
+ * an account, so this cannot be used to discover accounts.
+ */
 export async function POST(request: Request) {
   const forbidden = rejectCrossOriginRequest(request);
-  if (forbidden) {
-    return forbidden;
-  }
-
-  const ipAddress = extractClientIp(request);
-  const rateLimit = await applyRateLimit({
-    key: `auth:forgot-password:${ipAddress}`,
-    limit: 5,
-    windowMs: 60 * 60 * 1000,
+  if (forbidden) return forbidden;
+  const limit = accountProvisioningRateLimit();
+  const rateLimited = await rejectRateLimitedMutation(request, {
+    scope: "password-reset-request",
+    limit: limit.limit,
+    windowMs: limit.windowMs,
   });
+  if (rateLimited) return rateLimited;
 
-  if (!rateLimit.allowed) {
+  const rawBody = await request.text();
+  if (rawBody.length > MAX_BODY_BYTES) {
     return NextResponse.json(
-      { error: "Too many reset requests. Please try again later." },
-      {
-        status: 429,
-        headers: rateLimit.retryAfterSeconds
-          ? { "Retry-After": String(rateLimit.retryAfterSeconds) }
-          : undefined,
-      }
+      { error: "Payload too large" },
+      { status: 413, headers: { "cache-control": "no-store" } },
+    );
+  }
+  let body: Record<string, unknown> | null = null;
+  try {
+    body = JSON.parse(rawBody) as Record<string, unknown>;
+  } catch {
+    body = null;
+  }
+  const email = parseInvitationEmail(body?.email);
+  if (!email) {
+    return NextResponse.json(
+      { error: "Enter a valid email address." },
+      { status: 400, headers: { "cache-control": "no-store" } },
     );
   }
 
-  const body = await request.json().catch(() => null);
-  const email = String(body?.email ?? "").trim().toLowerCase();
-
-  if (!email || !EMAIL_PATTERN.test(email)) {
-    return NextResponse.json({ error: "A valid email address is required" }, { status: 400 });
+  try {
+    await createDomainApi().requestPasswordReset({ email });
+  } catch (error) {
+    console.error("[password-reset] request failed", {
+      error: error instanceof Error ? error.name : "UnknownError",
+    });
   }
-
-  await postStrapiAuth("auth/forgot-password", { email });
-
-  logAuthAuditEvent("password_reset_request", { email, ipAddress });
-
-  // Always succeed — do not reveal whether the account exists.
-  return NextResponse.json({ ok: true });
+  return NextResponse.json(
+    { data: { ok: true } },
+    { headers: { "cache-control": "no-store" } },
+  );
 }

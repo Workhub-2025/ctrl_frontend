@@ -1,8 +1,30 @@
-import { portalProgressBarClass } from "@/components/dashboard/portal/portal-design-tokens";
-import { AssessmentCompletionTag } from "./completion-tag";
+"use client";
+import { ScoringTable } from "./scoring-table";
+
+import {
+  portalProgressBarClass,
+  portalResultBandClass,
+  portalResultBarFailClass,
+  portalResultFailClass,
+} from "@/components/dashboard/portal/portal-design-tokens";
+import { cn } from "@/lib/utils";
+import {
+  BreakdownSection,
+  BreakdownSectionTitle,
+  BreakdownStatTile,
+} from "./breakdown-ui";
+import {
+  CriticalGates,
+  StandardHeader,
+  asCompetencies,
+  asFlags,
+  numberOrNull,
+} from "./breakdown-common";
+import { PerformanceInsights } from "./performance-insights";
 import type { AssessmentReportBreakdownProps } from "./types";
 
-const COMPETENCY_FLOORS: Record<string, number> = {
+/** Fallback floors, used only if the backend has not sent them. */
+const FALLBACK_FLOORS: Record<string, number> = {
   C1: 55,
   C2: 55,
   C3: 60,
@@ -11,96 +33,123 @@ const COMPETENCY_FLOORS: Record<string, number> = {
   C6: 40,
 };
 
-export function SituationalJudgementReportBreakdown({ result }: AssessmentReportBreakdownProps) {
-  if (!result?.metrics) return null;
+function floorFor(floors: unknown, competencyId: string): number {
+  if (floors && typeof floors === "object" && !Array.isArray(floors)) {
+    const value = numberOrNull((floors as Record<string, unknown>)[competencyId]);
+    if (value !== null) return value;
+  }
+  return FALLBACK_FLOORS[competencyId] ?? 50;
+}
 
-  const sjtMetrics = result.metrics as Record<string, unknown>;
-  const competencyScores = (sjtMetrics.competencyScores as Record<string, number>) || {};
-  const competencyLabels = (sjtMetrics.competencyLabels as Record<string, string>) || {};
+export function SituationalJudgementReportBreakdown({
+  result,
+}: AssessmentReportBreakdownProps) {
+  if (!result?.metrics) return null;
+  const metrics = result.metrics;
+
+  const competencies = asCompetencies(metrics.competencyScores);
+  const decisionBand =
+    typeof metrics.decisionBand === "string" ? metrics.decisionBand : null;
+  const rationale = Array.isArray(metrics.decisionRationale)
+    ? (metrics.decisionRationale as string[])
+    : [];
+  const materialFlags = numberOrNull(metrics.materialRiskFlagCount);
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <AssessmentCompletionTag metrics={sjtMetrics} />
-      </div>
+    <div className="space-y-5">
+      <StandardHeader metrics={metrics} />
+
+      <PerformanceInsights insights={metrics.insights} />
+
       <div className="grid gap-3 sm:grid-cols-3">
-        <div className="rounded-lg border border-white/5 bg-white/[0.01] p-3.5">
-          <p className="text-xs text-slate-500 font-medium">Decision Band</p>
-          <p
-            className={`mt-1.5 text-2xl font-black ${
-              sjtMetrics.decisionBand === "GREEN"
-                ? "text-emerald-400"
-                : sjtMetrics.decisionBand === "AMBER"
-                  ? "text-amber-400"
-                  : "text-rose-400"
-            }`}
-          >
-            {(sjtMetrics.decisionBand as string) ?? "—"}
-          </p>
-        </div>
-        <div className="rounded-lg border border-white/5 bg-white/[0.01] p-3.5">
-          <p className="text-xs text-slate-500 font-medium">Material Risk Flags</p>
-          <p
-            className={`mt-1.5 text-2xl font-black ${
-              ((sjtMetrics.materialRiskFlagCount as number) ?? 0) > 0
-                ? "text-rose-400 font-bold"
-                : "text-white"
-            }`}
-          >
-            {(sjtMetrics.materialRiskFlagCount as number) ?? 0}
-          </p>
-        </div>
-        <div className="rounded-lg border border-white/5 bg-white/[0.01] p-3.5">
-          <p className="text-xs text-slate-500 font-medium">Moderate Risk Flags</p>
-          <p className="mt-1.5 text-2xl font-black text-white">
-            {(sjtMetrics.moderateRiskFlagCount as number) ?? 0}
-          </p>
-        </div>
+        <BreakdownStatTile
+          label="Decision band"
+          value={decisionBand ?? "—"}
+          valueClassName={cn("text-lg", portalResultBandClass(decisionBand))}
+        />
+        <BreakdownStatTile
+          label="Material risk flags"
+          value={materialFlags ?? "—"}
+          valueClassName={cn("text-lg", materialFlags !== null && materialFlags > 0 ? portalResultFailClass : undefined)}
+        />
+        <BreakdownStatTile
+          label="Moderate risk flags"
+          value={numberOrNull(metrics.moderateRiskFlagCount) ?? "—"}
+          valueClassName="text-lg"
+        />
       </div>
+
+      {rationale.length ? (
+        <BreakdownSection title="Decision rationale">
+          <ul className="space-y-1 text-sm text-muted-foreground">
+            {rationale.map((reason) => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ul>
+        </BreakdownSection>
+      ) : null}
 
       <div className="space-y-3">
-        <p className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-1">
-          Competency Scores
-        </p>
+        <BreakdownSectionTitle>Competency scores</BreakdownSectionTitle>
         <div className="grid gap-3 sm:grid-cols-2">
-          {Object.entries(competencyScores).map(([key, score]) => {
-            const label = competencyLabels[key] || key;
-            const floor = COMPETENCY_FLOORS[key] ?? 50;
-            const isBelowFloor = score < floor;
+          {competencies.map((competency) => {
+            const floor = floorFor(metrics.competencyFloors, competency.id);
+            const isBelowFloor = competency.score < floor;
 
             return (
-              <div
-                key={key}
-                className="rounded-lg border border-white/5 bg-white/[0.01] p-3 space-y-2"
-              >
-                <div className="flex justify-between items-start text-xs">
-                  <span className="text-slate-300 font-medium line-clamp-1" title={label}>
-                    {label}
+              <BreakdownSection key={competency.id} className="space-y-2 p-3">
+                <div className="flex items-start justify-between gap-3 text-xs">
+                  <span
+                    className="line-clamp-1 font-medium text-foreground"
+                    title={competency.label}
+                  >
+                    {competency.label}
                   </span>
-                  <span className={`font-bold ${isBelowFloor ? "text-red-400" : "text-white"}`}>
-                    {Math.round(score)}%
+                  <span
+                    className={cn(
+                      "shrink-0 font-semibold tabular-nums",
+                      isBelowFloor ? portalResultFailClass : "text-foreground",
+                    )}
+                  >
+                    {Math.round(competency.score)}%
                   </span>
                 </div>
-                <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden relative">
+
+                <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-muted/40 dark:bg-white/10">
                   <div
-                    className={`h-full rounded-full ${isBelowFloor ? "bg-red-500" : "bg-primary"}`}
-                    style={{ width: `${score}%` }}
+                    className={cn(
+                      "h-full rounded-full",
+                      isBelowFloor ? portalResultBarFailClass : portalProgressBarClass,
+                    )}
+                    style={{ width: `${Math.max(0, Math.min(100, competency.score))}%` }}
                   />
+                  {/* Safety floor marker — the score alone does not tell a
+                      hiring manager whether a competency gate was cleared. */}
                   <div
-                    className="absolute top-0 bottom-0 w-0.5 bg-red-400/50"
-                    style={{ left: `${floor}%` }}
-                    title={`Safety Floor: ${floor}%`}
+                    className="absolute bottom-0 top-0 w-0.5 bg-destructive/50"
+                    style={{ left: `${Math.max(0, Math.min(100, floor))}%` }}
+                    title={`Safety floor: ${floor}%`}
                   />
                 </div>
-                <div className="flex justify-between items-center text-[10px] text-slate-500">
-                  <span>Floor: {floor}%</span>
-                  {isBelowFloor && <span className="text-red-400 font-semibold">Below Floor</span>}
+
+                <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+                  <span>
+                    Floor: {floor}% · {competency.weight}% weight
+                  </span>
+                  {isBelowFloor ? (
+                    <span className={cn("font-semibold", portalResultFailClass)}>
+                      Below floor
+                    </span>
+                  ) : null}
                 </div>
-              </div>
+              </BreakdownSection>
             );
           })}
         </div>
       </div>
+
+      <ScoringTable title="Scenario scoring records" columns={["Scenario", "Score / 100", "Risk flags"]} rows={(Array.isArray(metrics.scenarioScores) ? metrics.scenarioScores : []).map((scenario: Record<string, unknown>) => [String(scenario.scenarioId ?? ""), numberOrNull(scenario.score), Array.isArray(scenario.riskFlagIds) ? scenario.riskFlagIds.length : null])} />
+      <CriticalGates flags={asFlags(metrics.criticalFlags)} />
     </div>
   );
 }

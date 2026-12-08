@@ -1,34 +1,28 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth/next";
-import { authOptions } from "@/lib/auth/next-auth-options";
-import { getServerStrapiJwt } from "@/lib/auth/strapi-jwt";
-import { isAdminRole } from "@/lib/auth/role-model";
-import { getAdminUsers } from "@/services/admin-platform.service";
+
+import { requireAdminDualAccess } from "@/lib/auth/admin-dual-access";
+import {
+  toAdminUsersSummary,
+  type FirebaseDirectoryUser,
+} from "@/lib/firebase-admin-tenancy-bff";
 
 export async function GET() {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.id) {
-      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-    }
-    if (!isAdminRole(session.user.role)) {
-      return NextResponse.json({ error: "Administrator access required" }, { status: 403 });
-    }
+    const auth = await requireAdminDualAccess("users.read");
+    if ("error" in auth) return auth.error;
 
-    const strapiJwt = await getServerStrapiJwt();
-    if (!strapiJwt) {
-      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-    }
-
-    const users = await getAdminUsers(strapiJwt);
-    return NextResponse.json({ data: users });
+    const users = await auth.domainApi.request<FirebaseDirectoryUser[]>({
+      path: "/v1/directory/users",
+      firebaseSessionCookie: auth.firebaseSessionCookie,
+    });
+    return NextResponse.json({ data: toAdminUsersSummary(users) });
   } catch (error) {
     return NextResponse.json(
       {
         error:
           error instanceof Error ? error.message : "Users could not be loaded",
       },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }

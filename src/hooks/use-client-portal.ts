@@ -8,21 +8,23 @@ import type {
   ClientDashboardSummary,
   ClientHiringManagerSeat,
   ClientSharedCandidate,
-} from "@/services/client-portal.service";
+} from "@/types/client-portal";
 import type {
   ClientUpgradeRequestPayload,
   ClientUpgradeRequestRecord,
 } from "@/lib/client/entitlements";
-import type { BackendClientEntitlements } from "@/services/client-upgrade.service";
+import type { BackendClientEntitlements } from "@/types/client-portal";
 import {
   fetchPortalJson,
   invalidatePortalCache,
+  isCommercialLockMessage,
   PORTAL_CACHE_TTL_MS,
 } from "@/lib/portal-fetch-cache";
+import { getClientSharedCandidateReopenBffPath, getClientSharedCandidateStatusBffPath } from "@/lib/client-shared-candidate-routes";
 
 export type SeatSlot =
-  | { type: "occupied"; label: string; manager: ClientHiringManagerSeat }
-  | { type: "empty"; label: string; accessCode?: ClientAccessCode };
+  | { type: "occupied"; label: string; seatNumber: number; manager: ClientHiringManagerSeat }
+  | { type: "empty"; label: string; seatNumber: number; accessCode?: ClientAccessCode };
 
 export type ClientEntitlements = BackendClientEntitlements;
 
@@ -67,11 +69,19 @@ type ClientPortalContextValue = {
     id: string,
     reviewStatus: ClientSharedCandidate["reviewStatus"]
   ) => Promise<void>;
+  reopenSharedCandidateStatus: (id: string, reason: string) => Promise<void>;
   generateSeatCode: (seatLabel: string) => Promise<void>;
   refreshSeatCode: (seatLabel: string, refreshCodeDocumentId: string) => Promise<void>;
-  sendSeatInvite: (seatLabel: string, email: string, accessCodeDocumentId?: string) => Promise<void>;
-  releaseHiringManager: (manager: ClientHiringManagerSeat) => Promise<void>;
+  sendSeatInvite: (
+    seatLabel: string,
+    email: string,
+    accessCodeDocumentId?: string,
+  ) => Promise<{ inviteAcceptUrl: string | null }>;
+  releaseHiringManager: (manager: ClientHiringManagerSeat) => Promise<any>;
   updateApprovalMode: (checked: boolean) => Promise<void>;
+  updateAutoRenew: (checked: boolean) => Promise<void>;
+  autoRenewBusy: boolean;
+  redirectToBillingPortal: () => Promise<void>;
 };
 
 export type ClientOverviewData = {
@@ -89,7 +99,7 @@ const EMPTY_OVERVIEW: ClientOverviewData = {
 };
 
 export function invalidateClientOverviewCache() {
-  invalidatePortalCache("client:overview");
+  invalidatePortalCache("client:dashboard");
 }
 
 function applyOverview(state: ClientOverviewData) {
@@ -102,10 +112,17 @@ function applyOverview(state: ClientOverviewData) {
   };
 }
 
+function parseSeatNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isInteger(value) && value > 0) return value;
+  if (typeof value !== "string") return null;
+  const numeric = Number(value.match(/\d+/)?.[0] ?? value);
+  return Number.isInteger(numeric) && numeric > 0 ? numeric : null;
+}
+
 async function fetchOverviewCached(force = false) {
   return fetchPortalJson<ClientOverviewData>({
-    key: "client:overview",
-    url: "/api/client/overview",
+    key: "client:dashboard",
+    url: "/api/client/dashboard",
     fallback: EMPTY_OVERVIEW,
     force,
     allowEmpty: true,
@@ -126,7 +143,9 @@ export function useClientPortalState(): ClientPortalContextValue {
   const [entitlements, setEntitlements] = useState<ClientEntitlements | null>(null);
   const [upgradeRequests, setUpgradeRequests] = useState<ClientUpgradeRequestRecord[]>([]);
   const [loading, setLoading] = useState(true);
-  const [sharedLoading, setSharedLoading] = useState(false);
+  // Only the Candidates page reads this and it loads on mount, so start in the
+  // loading state rather than flashing "No candidates yet" for a frame.
+  const [sharedLoading, setSharedLoading] = useState(true);
   const [entitlementsLoading, setEntitlementsLoading] = useState(false);
   const [upgradeRequestsLoading, setUpgradeRequestsLoading] = useState(false);
   const [reviewingId, setReviewingId] = useState<string | null>(null);
@@ -135,6 +154,7 @@ export function useClientPortalState(): ClientPortalContextValue {
   const [inviteBusy, setInviteBusy] = useState<string | null>(null);
   const [releasingManagerId, setReleasingManagerId] = useState<string | null>(null);
   const [approvalModeBusy, setApprovalModeBusy] = useState(false);
+  const [autoRenewBusy, setAutoRenewBusy] = useState(false);
   const [submittingUpgrade, setSubmittingUpgrade] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const entitlementsLoadIdRef = useRef(0);
@@ -161,18 +181,30 @@ export function useClientPortalState(): ClientPortalContextValue {
   );
 
   const seatSlots = useMemo<SeatSlot[]>(() => {
-    const occupied = activeHiringManagers.map((manager, index) => ({
-      type: "occupied" as const,
-      label: `Seat ${index + 1}`,
-      manager,
-    }));
-    const emptyCount = Math.max(0, (summary?.seats.limit ?? 0) - occupied.length);
-    const empty = Array.from({ length: emptyCount }, (_, index) => ({
-      type: "empty" as const,
-      label: `Seat ${occupied.length + index + 1}`,
-      accessCode: accessCodes[index],
-    }));
-    return [...occupied, ...empty];
+    const limit = summary?.seats.limit ?? 0;
+    const managersBySeat = new Map<number, ClientHiringManagerSeat>();
+    const codesBySeat = new Map<number, ClientAccessCode>();
+
+    for (const manager of activeHiringManagers) {
+      const seatNumber = parseSeatNumber(manager.seatNumber ?? manager.seatLabel);
+      if (seatNumber) managersBySeat.set(seatNumber, manager);
+    }
+
+    for (const code of accessCodes) {
+      const seatNumber = parseSeatNumber(code.seatNumber ?? code.seatLabel);
+      if (seatNumber) codesBySeat.set(seatNumber, code);
+    }
+
+    return Array.from({ length: limit }, (_, index) => {
+      const seatNumber = index + 1;
+      const label = `Seat ${seatNumber}`;
+      const manager = managersBySeat.get(seatNumber);
+      if (manager) {
+        return { type: "occupied", label, seatNumber, manager } as const;
+      }
+      const accessCode = codesBySeat.get(seatNumber);
+      return { type: "empty", label, seatNumber, accessCode } as const;
+    });
   }, [accessCodes, activeHiringManagers, summary?.seats.limit]);
 
   const loadOverview = useCallback(async (force = false) => {
@@ -187,7 +219,14 @@ export function useClientPortalState(): ClientPortalContextValue {
       setContract(next.contract);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Client dashboard could not be loaded");
+      const message =
+        err instanceof Error ? err.message : "Client dashboard could not be loaded";
+      // Unpaid activation locks operational APIs — show payment CTA, not a red error.
+      if (isCommercialLockMessage(message)) {
+        setError(null);
+      } else {
+        setError(message);
+      }
     } finally {
       setLoading(false);
     }
@@ -273,16 +312,17 @@ export function useClientPortalState(): ClientPortalContextValue {
 
   useEffect(() => {
     void loadOverview(false);
-    void loadEntitlements(false);
-    void loadUpgradeRequests(false);
-  }, [loadEntitlements, loadOverview, loadUpgradeRequests]);
+  }, [loadOverview]);
 
   const reviewCampaign = async (campaignId: string, decision: "approved" | "rejected") => {
     setReviewingId(campaignId);
     try {
       const response = await fetch(`/api/client/campaign-approvals/${campaignId}/review`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": crypto.randomUUID(),
+        },
         body: JSON.stringify({ decision }),
       });
       if (!response.ok) {
@@ -304,9 +344,12 @@ export function useClientPortalState(): ClientPortalContextValue {
   ) => {
     setReviewingCandidateId(id);
     try {
-      const response = await fetch(`/api/client/shared-candidates/${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+      const response = await fetch(getClientSharedCandidateStatusBffPath(id), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": crypto.randomUUID(),
+        },
         body: JSON.stringify({ reviewStatus }),
       });
       if (!response.ok) {
@@ -322,13 +365,38 @@ export function useClientPortalState(): ClientPortalContextValue {
     }
   };
 
+  const reopenSharedCandidateStatus = async (id: string, reason: string) => {
+    setReviewingCandidateId(id);
+    try {
+      const response = await fetch(getClientSharedCandidateReopenBffPath(id), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": crypto.randomUUID(),
+        },
+        body: JSON.stringify({ reason }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error((body as { error?: string }).error || "Candidate outcome could not be reopened");
+      }
+      invalidatePortalCache("client:shared:all");
+      await Promise.all([loadSharedCandidates(undefined, true), loadOverview(true)]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Candidate outcome could not be reopened");
+      throw err;
+    } finally {
+      setReviewingCandidateId(null);
+    }
+  };
+
   const generateSeatCode = async (seatLabel: string) => {
     setCodeBusy(seatLabel);
     try {
       const response = await fetch("/api/client/access-codes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ seatLabel }),
+        body: JSON.stringify({ seatLabel, seatNumber: parseSeatNumber(seatLabel) }),
       });
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
@@ -348,6 +416,8 @@ export function useClientPortalState(): ClientPortalContextValue {
     try {
       const response = await fetch(`/api/client/access-codes/${refreshCodeDocumentId}/refresh`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ seatLabel, seatNumber: parseSeatNumber(seatLabel) }),
       });
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
@@ -372,14 +442,26 @@ export function useClientPortalState(): ClientPortalContextValue {
       const response = await fetch("/api/client/hiring-managers/invite", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, accessCodeDocumentId }),
+        body: JSON.stringify({
+          email,
+          accessCodeDocumentId,
+          seatLabel,
+          seatNumber: parseSeatNumber(seatLabel),
+        }),
       });
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
         throw new Error((body as { error?: string }).error || "Invite could not be sent");
       }
+      const body = (await response.json().catch(() => ({}))) as {
+        data?: { inviteAcceptUrl?: string; inviteUrl?: string };
+      };
       invalidateClientOverviewCache();
       await loadOverview(true);
+      return {
+        inviteAcceptUrl:
+          body.data?.inviteAcceptUrl ?? body.data?.inviteUrl ?? null,
+      };
     } catch (err) {
       setError(err instanceof Error ? err.message : "Invite could not be sent");
       throw err;
@@ -398,8 +480,10 @@ export function useClientPortalState(): ClientPortalContextValue {
         const body = await response.json().catch(() => ({}));
         throw new Error((body as { error?: string }).error || "Hiring manager could not be released");
       }
+      const data = await response.json();
       invalidateClientOverviewCache();
       await loadOverview(true);
+      return data;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Hiring manager could not be released");
     } finally {
@@ -410,10 +494,16 @@ export function useClientPortalState(): ClientPortalContextValue {
   const updateApprovalMode = async (checked: boolean) => {
     setApprovalModeBusy(true);
     try {
+      const clientDocumentId = summary?.client?.documentId;
+      if (!clientDocumentId) {
+        throw new Error("Client account could not be resolved");
+      }
+
+      const mode = checked ? "auto_approve" : "require_approval";
       const response = await fetch("/api/client/approval-mode", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requireApproval: checked }),
+        body: JSON.stringify({ mode, clientDocumentId }),
       });
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
@@ -425,6 +515,51 @@ export function useClientPortalState(): ClientPortalContextValue {
       setError(err instanceof Error ? err.message : "Approval mode could not be updated");
     } finally {
       setApprovalModeBusy(false);
+    }
+  };
+
+  const updateAutoRenew = async (checked: boolean) => {
+    setAutoRenewBusy(true);
+    try {
+      const clientDocumentId = summary?.client?.documentId || entitlements?.client?.documentId;
+      if (!clientDocumentId) {
+        throw new Error("Client account could not be resolved");
+      }
+
+      const response = await fetch("/api/client/auto-renew", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ autoRenew: checked }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error((body as { error?: string }).error || "Auto-renew could not be updated");
+      }
+      invalidatePortalCache("client:entitlements");
+      await loadEntitlements(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Auto-renew could not be updated");
+    } finally {
+      setAutoRenewBusy(false);
+    }
+  };
+
+  const redirectToBillingPortal = async () => {
+    try {
+      const response = await fetch("/api/client/billing/portal", {
+        method: "POST",
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error((body as { error?: string }).error || "Could not load billing portal");
+      }
+      if (body.data?.url) {
+        window.location.href = body.data.url;
+      } else {
+        throw new Error("Billing portal URL was not returned");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load billing portal");
     }
   };
 
@@ -443,9 +578,13 @@ export function useClientPortalState(): ClientPortalContextValue {
       if (!response.ok) {
         throw new Error((body as { error?: string }).error || "Upgrade request could not be submitted");
       }
+      const data = (body as { data: ClientUpgradeRequestRecord }).data;
       invalidatePortalCache("client:upgrade-requests");
       await loadUpgradeRequests(true);
-      return (body as { data: ClientUpgradeRequestRecord }).data;
+      if (data?.checkoutUrl) {
+        window.location.href = data.checkoutUrl;
+      }
+      return data;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upgrade request could not be submitted");
       throw err;
@@ -489,10 +628,14 @@ export function useClientPortalState(): ClientPortalContextValue {
     submitUpgradeRequest,
     reviewCampaign,
     updateSharedCandidateStatus,
+    reopenSharedCandidateStatus,
     generateSeatCode,
     refreshSeatCode,
     sendSeatInvite,
     releaseHiringManager,
     updateApprovalMode,
+    updateAutoRenew,
+    autoRenewBusy,
+    redirectToBillingPortal,
   };
 }

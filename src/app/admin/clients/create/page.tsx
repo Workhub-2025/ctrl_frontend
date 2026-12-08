@@ -20,6 +20,7 @@ import { invalidateAdminResource } from "@/lib/admin-resource-cache";
 import { AdminAlert, AdminPageHeader, AdminPanel, AdminSectionHeader } from "@/components/admin/admin-portal-ui";
 import { portalIconWrapLgClass, portalInputClass, portalLabelClass } from "@/components/dashboard/portal/portal-design-tokens";
 import { cn } from "@/lib/utils";
+import { ContractTier } from "@/types";
 
 type CreatedClientResponse = {
   client?: {
@@ -32,6 +33,28 @@ type CreatedClientResponse = {
     code: string;
     expiresAt: string;
   };
+};
+
+
+const CONTRACT_TIERS: Record<
+  ContractTier,
+  { label: string; minimumSeats: number; description: string }
+> = {
+  essential: {
+    label: "Essential",
+    minimumSeats: 1,
+    description: "1 HM slot, core assessments, in-person delivery",
+  },
+  professional: {
+    label: "Professional",
+    minimumSeats: 3,
+    description: "3 HM slots, core assessments, in-person, remote and hybrid delivery",
+  },
+  founder: {
+    label: "Founder",
+    minimumSeats: 3,
+    description: "3 HM slots, remote and hybrid delivery included, 33% discount on upgrades",
+  },
 };
 
 export default function CreateClientPage() {
@@ -48,7 +71,9 @@ export default function CreateClientPage() {
     zipCode: "",
     timeZone: "Europe/London",
     campaignApprovalMode: "require_approval" as "auto_approve" | "require_approval",
-    seatCount: "2",
+    contractTier: "professional" as ContractTier,
+    seatCount: "3",
+    assessmentDataRetentionMonths: "",
     notes: "",
     issueAccessCode: true,
   });
@@ -61,10 +86,17 @@ export default function CreateClientPage() {
   const [activationSent, setActivationSent] = useState(false);
   const [sendingActivation, setSendingActivation] = useState(false);
 
-  const seatCount = useMemo(() => Number.parseInt(form.seatCount, 10), [form.seatCount]);
+  const seatCount = CONTRACT_TIERS[form.contractTier].minimumSeats;
 
   const updateField = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => {
     setForm((current) => ({ ...current, [key]: value }));
+  };
+
+  const updateContractTier = (tier: ContractTier) => {
+    setForm((current) => ({
+      ...current,
+      contractTier: tier,
+    }));
   };
 
   const submit = async () => {
@@ -77,6 +109,20 @@ export default function CreateClientPage() {
     }
     if (!Number.isInteger(seatCount) || seatCount < 1) {
       setError("Hiring manager seats must be at least 1.");
+      return;
+    }
+    const tierMinimumSeats = CONTRACT_TIERS[form.contractTier].minimumSeats;
+    if (seatCount < tierMinimumSeats) {
+      setError(`${CONTRACT_TIERS[form.contractTier].label} contracts require at least ${tierMinimumSeats} hiring manager seats.`);
+      return;
+    }
+    const assessmentDataRetentionMonths = Number.parseInt(form.assessmentDataRetentionMonths, 10);
+    if (
+      !Number.isInteger(assessmentDataRetentionMonths)
+      || assessmentDataRetentionMonths < 1
+      || assessmentDataRetentionMonths > 120
+    ) {
+      setError("Choose a documented assessment retention period between 1 and 120 months.");
       return;
     }
 
@@ -98,7 +144,9 @@ export default function CreateClientPage() {
           timeZone: form.timeZone,
           campaignApprovalMode: form.campaignApprovalMode,
           contract: {
+            tier: form.contractTier,
             seatCount,
+            assessmentDataRetentionMonths,
             notes: form.notes,
           },
           issueAccessCode: form.issueAccessCode,
@@ -250,9 +298,18 @@ export default function CreateClientPage() {
                     </Button>
                   </div>
                   <div className="flex flex-wrap gap-2 pt-1">
-                    <Button type="button" onClick={() => router.push("/admin/clients")} className="h-9 rounded-lg text-xs font-semibold">
-                      View clients
-                    </Button>
+                    {created.client?.id ? (
+                      <Button type="button" asChild className="h-9 rounded-lg text-xs font-semibold">
+                        <Link href={`/admin/clients/${encodeURIComponent(created.client.id)}`}>
+                          <CheckCircle2 className="mr-2 h-4 w-4" />
+                          Open client
+                        </Link>
+                      </Button>
+                    ) : (
+                      <Button type="button" onClick={() => router.push("/admin/clients")} className="h-9 rounded-lg text-xs font-semibold">
+                        View clients
+                      </Button>
+                    )}
                     <Button type="button" variant="outline" onClick={() => setCreated(null)} className="h-9 rounded-lg text-xs font-semibold">
                       Create another
                     </Button>
@@ -415,18 +472,49 @@ export default function CreateClientPage() {
               description="Seat count is set now. Contract dates begin only after the client pays the activation invoice."
             />
             <div className="space-y-5">
-              <div className="grid gap-4 md:grid-cols-2">
+              <div className="space-y-4">
                 <div className="space-y-2">
-                  <Label htmlFor="seats" className={portalLabelClass}>Hiring manager seats</Label>
-                  <Input
-                    id="seats"
-                    type="number"
-                    min={1}
-                    value={form.seatCount}
-                    onChange={(event) => updateField("seatCount", event.target.value)}
-                    className={cn(portalInputClass, "h-10")}
-                  />
+                  <Label className={portalLabelClass}>Contract type</Label>
+                  <Select
+                    value={form.contractTier}
+                    onValueChange={(value) => updateContractTier(value as ContractTier)}
+                  >
+                    <SelectTrigger className={cn(portalInputClass, "h-10")}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(CONTRACT_TIERS).map(([tier, meta]) => (
+                        <SelectItem key={tier} value={tier}>
+                          {meta.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">
+                    {CONTRACT_TIERS[form.contractTier].description} (minimum {CONTRACT_TIERS[form.contractTier].minimumSeats} seat{CONTRACT_TIERS[form.contractTier].minimumSeats === 1 ? "" : "s"} included)
+                  </p>
                 </div>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="assessmentRetentionMonths" className={portalLabelClass}>
+                  Assessment retention (months)
+                </Label>
+                <Input
+                  id="assessmentRetentionMonths"
+                  type="number"
+                  min={1}
+                  max={120}
+                  required
+                  value={form.assessmentDataRetentionMonths}
+                  onChange={(event) => updateField("assessmentDataRetentionMonths", event.target.value)}
+                  placeholder="For example, 12"
+                  aria-describedby="assessment-retention-help"
+                  className={cn(portalInputClass, "h-10")}
+                />
+                <p id="assessment-retention-help" className="text-xs text-muted-foreground">
+                  Required. Enter the period approved for this client&apos;s recruitment purpose; do not
+                  copy a platform default without documented justification.
+                </p>
               </div>
               <div className="space-y-2">
                 <Label htmlFor="notes" className={portalLabelClass}>Contract notes</Label>
@@ -445,7 +533,7 @@ export default function CreateClientPage() {
         <AdminPanel className="h-fit space-y-4">
           <AdminSectionHeader
             title="Review"
-            description="Create the client and pending contract in Strapi."
+            description="Create the client and pending contract."
           />
           <div className="space-y-4 text-sm">
             <div className="flex items-center gap-3 font-medium text-foreground">
@@ -464,9 +552,18 @@ export default function CreateClientPage() {
               <span className={portalIconWrapLgClass}>
                 <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
               </span>
+              {CONTRACT_TIERS[form.contractTier].label} contract with{" "}
               {Number.isInteger(seatCount) && seatCount > 0 ? seatCount : 0} hiring manager seats
             </div>
-            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border/60 bg-muted/20 p-3.5 transition-colors hover:bg-muted/30 dark:border-white/8">
+            <div className="flex items-center gap-3 font-medium text-foreground">
+              <span className={portalIconWrapLgClass}>
+                <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+              </span>
+              {form.assessmentDataRetentionMonths
+                ? `${form.assessmentDataRetentionMonths} month assessment retention`
+                : "Retention period required"}
+            </div>
+            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border/60 bg-muted/20 p-3.5 transition-colors hover:bg-muted/30">
               <Checkbox
                 checked={form.issueAccessCode}
                 onCheckedChange={(checked) => updateField("issueAccessCode", checked === true)}

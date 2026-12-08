@@ -1,58 +1,44 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { getServerSession } from "next-auth/next";
-import { authOptions } from "@/lib/auth/next-auth-options";
-import { getServerStrapiJwt } from "@/lib/auth/strapi-jwt";
-import { isAdminRole } from "@/lib/auth/role-model";
-import {
-  getAdminClientEntitlements,
-  getStrapiErrorStatus,
-  updateAdminClient,
-} from "@/services/admin-platform.service";
 
-async function requireAdmin(request?: NextRequest) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.id) {
-    return {
-      ok: false as const,
-      response: NextResponse.json({ error: "Authentication required" }, { status: 401 }),
-    };
-  }
-  if (!isAdminRole(session.user.role)) {
-    return {
-      ok: false as const,
-      response: NextResponse.json({ error: "Administrator access required" }, { status: 403 }),
-    };
-  }
-  const strapiJwt = await getServerStrapiJwt(request);
-  if (!strapiJwt) {
-    return {
-      ok: false as const,
-      response: NextResponse.json({ error: "Authentication required" }, { status: 401 }),
-    };
-  }
-  return { ok: true as const, session, strapiJwt };
+import { requireAdminDualAccess } from "@/lib/auth/admin-dual-access";
+import { handleBffRouteError } from "@/lib/auth/bff-route-errors";
+import {
+  toAdminClientDetails,
+  toAdminEntitlementRowsFromScreen,
+  type FirebaseClientTeamWorkspace,
+} from "@/lib/firebase-admin-tenancy-bff";
+import { createFirebaseScreenApi } from "@/lib/firebase-screen-api";
+import { invalidateClientEntitlementCachesByClientId } from "@/lib/portal-cache-keys";
+
+const CONTRACT_STATUSES = ["active", "soft_locked", "pending_deletion"] as const;
+type ContractStatus = (typeof CONTRACT_STATUSES)[number];
+
+function isContractStatus(value: unknown): value is ContractStatus {
+  return CONTRACT_STATUSES.includes(value as ContractStatus);
 }
 
 export async function GET() {
-  const auth = await requireAdmin();
-  if (!auth.ok) return auth.response;
+  const auth = await requireAdminDualAccess("entitlements.write");
+  if ("error" in auth) return auth.error;
 
   try {
-    const clients = await getAdminClientEntitlements(auth.strapiJwt);
-    return NextResponse.json({ data: clients });
-  } catch (error) {
-    const upstreamStatus = getStrapiErrorStatus(error);
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Entitlements could not be loaded" },
-      { status: upstreamStatus && upstreamStatus >= 400 ? upstreamStatus : 500 }
+    const screens = createFirebaseScreenApi(
+      auth.domainApi,
+      auth.firebaseSessionCookie,
     );
+    const screen = await screens.getAdminOverview();
+    return NextResponse.json({
+      data: toAdminEntitlementRowsFromScreen(screen),
+    });
+  } catch (error) {
+    return handleBffRouteError(error, "Entitlements could not be loaded");
   }
 }
 
 export async function PATCH(request: NextRequest) {
-  const auth = await requireAdmin(request);
-  if (!auth.ok) return auth.response;
+  const auth = await requireAdminDualAccess("entitlements.write");
+  if ("error" in auth) return auth.error;
 
   try {
     const body = await request.json().catch(() => ({}));
@@ -60,7 +46,10 @@ export async function PATCH(request: NextRequest) {
       typeof body?.clientDocumentId === "string" ? body.clientDocumentId : "";
 
     if (!clientDocumentId) {
-      return NextResponse.json({ error: "clientDocumentId is required" }, { status: 400 });
+      return NextResponse.json(
+        { error: "clientDocumentId is required" },
+        { status: 400 },
+      );
     }
 
     const seatCount =
@@ -69,36 +58,73 @@ export async function PATCH(request: NextRequest) {
         : undefined;
 
     if (seatCount !== undefined && (!Number.isInteger(seatCount) || seatCount < 1)) {
-      return NextResponse.json({ error: "seatCount must be at least 1" }, { status: 400 });
+      return NextResponse.json(
+        { error: "seatCount must be at least 1" },
+        { status: 400 },
+      );
     }
 
-    const updated = await updateAdminClient(
-      clientDocumentId,
-      {
-        features:
-          body?.features && typeof body.features === "object"
-            ? body.features
-            : undefined,
-        contract:
-          seatCount !== undefined
-            ? {
-                seatCount,
-                notes:
-                  typeof body?.contract?.notes === "string"
-                    ? body.contract.notes
-                    : undefined,
-              }
-            : undefined,
-      },
-      auth.strapiJwt
-    );
+    const status =
+      body?.contract && "status" in body.contract
+        ? body.contract.status
+        : undefined;
 
-    return NextResponse.json({ data: updated });
+    if (status !== undefined && !isContractStatus(status)) {
+      return NextResponse.json(
+        {
+          error:
+            "contract status must be active, soft_locked, or pending_deletion",
+        },
+        { status: 400 },
+      );
+    }
+
+    if (seatCount !== undefined) {
+        await auth.domainApi.request({
+          path: `/v1/organizations/${encodeURIComponent(clientDocumentId)}/entitlements/hiring-manager-seats`,
+          method: "PUT",
+          firebaseSessionCookie: auth.firebaseSessionCookie,
+          body: { quantity: seatCount },
+        });
+      }
+      if (body?.features && typeof body.features === "object") {
+        await auth.domainApi.request({
+          path: `/v1/organizations/${encodeURIComponent(clientDocumentId)}/entitlements/features`,
+          method: "PUT",
+          firebaseSessionCookie: auth.firebaseSessionCookie,
+          body: { features: body.features },
+        });
+      }
+      if (status === "soft_locked") {
+        await auth.domainApi.request({
+          path: `/v1/organizations/${encodeURIComponent(clientDocumentId)}/lifecycle`,
+          method: "POST",
+          firebaseSessionCookie: auth.firebaseSessionCookie,
+          body: { status: "suspended" },
+        });
+      } else if (status === "active") {
+        await auth.domainApi.request({
+          path: `/v1/organizations/${encodeURIComponent(clientDocumentId)}/lifecycle`,
+          method: "POST",
+          firebaseSessionCookie: auth.firebaseSessionCookie,
+          body: { status: "active" },
+        });
+      } else if (status === "pending_deletion") {
+        await auth.domainApi.request({
+          path: `/v1/organizations/${encodeURIComponent(clientDocumentId)}/lifecycle`,
+          method: "POST",
+          firebaseSessionCookie: auth.firebaseSessionCookie,
+          body: { status: "closed" },
+        });
+      }
+
+      const workspace = await auth.domainApi.request<FirebaseClientTeamWorkspace>({
+        path: `/v1/organizations/${encodeURIComponent(clientDocumentId)}/workspace`,
+        firebaseSessionCookie: auth.firebaseSessionCookie,
+      });
+    void invalidateClientEntitlementCachesByClientId(clientDocumentId);
+    return NextResponse.json({ data: toAdminClientDetails(workspace) });
   } catch (error) {
-    const upstreamStatus = getStrapiErrorStatus(error);
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Entitlements could not be updated" },
-      { status: upstreamStatus && upstreamStatus >= 400 ? upstreamStatus : 500 }
-    );
+    return handleBffRouteError(error, "Entitlements could not be updated");
   }
 }

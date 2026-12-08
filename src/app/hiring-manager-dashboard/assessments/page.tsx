@@ -3,20 +3,23 @@ import { HiringManagerPageHeader } from "@/components/dashboard/hiring-manager-p
 import { portalAlertErrorClass } from "@/components/dashboard/portal/portal-design-tokens";
 import { cn } from "@/lib/utils";
 import { getHiringManagerAssessments } from "@/services/hiring-manager-assessments.service";
-import { BookOpenCheck, Clock, Settings2 } from "lucide-react";
+import { BookOpenCheck } from "lucide-react";
 
+// User-specific entitlement filtering uses cookies — keep route dynamic; data cache is Upstash-backed.
 export const dynamic = "force-dynamic";
 
 export default async function HiringManagerAssessmentsPage() {
-  const { assessments, error } = await getHiringManagerAssessments();
+  const { assessments, error } = await getHiringManagerAssessments({
+    includeVersions: true,
+  });
 
   return (
     <div className="max-w-7xl space-y-6">
       <HiringManagerPageHeader
         eyebrow="Assessment library"
         title="Assessments"
-        description="Browse assessment modules, duration, measured skills, and operational relevance."
-        icon={BookOpenCheck}
+        description="Browse assessment modules and available release versions before you add them to a campaign."
+        icon={<BookOpenCheck className="h-5 w-5" aria-hidden="true" />}
         notice={
           error ? (
             <p className={cn(portalAlertErrorClass, "max-w-3xl text-xs leading-5")}>

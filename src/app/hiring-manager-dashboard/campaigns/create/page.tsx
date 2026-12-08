@@ -5,37 +5,17 @@ import { HiringManagerPageHeader } from "@/components/dashboard/hiring-manager-p
 import { portalAlertErrorClass } from "@/components/dashboard/portal/portal-design-tokens";
 import { cn } from "@/lib/utils";
 import { getHiringManagerAssessments } from "@/services/hiring-manager-assessments.service";
-import { ArrowLeft, ClipboardList, FolderPlus, Weight } from "lucide-react";
+import { ArrowLeft, FolderPlus } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 
 export default async function CreateHiringManagerCampaignPage() {
-  const { assessments, error } = await getHiringManagerAssessments();
+  const { assessments, error } = await getHiringManagerAssessments({
+    includeVersions: true,
+  });
 
-  let allowExtremePja = false;
-  let allowAdvancedPja = false;
-  let allowTypingIntermediate = false;
-  let allowTypingExtreme = false;
-  let allowRemoteDelivery = false;
-  let allowHybridDelivery = false;
-
-  try {
-    const { getServerStrapiClient } = await import("@/lib/strapi");
-    const strapiClient = await getServerStrapiClient();
-    const meResponse = await strapiClient.fetch("/users/me?populate=client");
-    if (meResponse.ok) {
-      const userData = await meResponse.json();
-      const features = userData?.client?.features ?? {};
-      allowExtremePja = features.extremePja === true;
-      allowAdvancedPja = features.advancedPja === true;
-      allowTypingIntermediate = features.typingIntermediate === true;
-      allowTypingExtreme = features.typingExtreme === true || features.typingAdvanced === true;
-      allowRemoteDelivery = features.deliveryRemote === true;
-      allowHybridDelivery = features.deliveryHybrid === true;
-    }
-  } catch (err) {
-    console.error("[CreateHiringManagerCampaignPage] Failed to fetch client features", err);
-  }
+  const allowRemoteDelivery = true;
+  const allowHybridDelivery = true;
 
   return (
     <div className="max-w-7xl space-y-6">
@@ -43,7 +23,7 @@ export default async function CreateHiringManagerCampaignPage() {
         eyebrow="Campaign creation"
         title="Create campaign"
         description="Configure the campaign details, choose the assessment stack, and set the weighting before candidates join."
-        icon={FolderPlus}
+        icon={<FolderPlus className="h-5 w-5" aria-hidden="true" />}
         notice={
           error ? (
             <p className={cn(portalAlertErrorClass, "max-w-3xl text-xs leading-5")}>
@@ -53,7 +33,7 @@ export default async function CreateHiringManagerCampaignPage() {
         }
         action={
           <Button variant="outline" asChild>
-            <Link href="/hiring-manager-dashboard/campaigns/">
+            <Link href="/hiring-manager-dashboard/campaigns">
               <ArrowLeft className="mr-2 h-4 w-4" />
               Back to campaigns
             </Link>
@@ -63,10 +43,6 @@ export default async function CreateHiringManagerCampaignPage() {
 
       <HiringManagerCampaignBuilder
         assessments={assessments}
-        allowExtremePja={allowExtremePja}
-        allowAdvancedPja={allowAdvancedPja}
-        allowTypingIntermediate={allowTypingIntermediate}
-        allowTypingExtreme={allowTypingExtreme}
         allowRemoteDelivery={allowRemoteDelivery}
         allowHybridDelivery={allowHybridDelivery}
       />

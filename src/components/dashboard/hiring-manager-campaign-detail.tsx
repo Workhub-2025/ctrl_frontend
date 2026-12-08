@@ -1,133 +1,315 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, useCallback } from "react";
-import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import {
+  ArrowLeft,
+  Calendar,
+  ClipboardList,
+  Eye,
+  MapPin,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Users,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { getAssessmentCatalogueIcon } from "@/assessments/plugins/display";
+import { AssessmentOverallScoreCell } from "@/components/dashboard/assessment-overall-score-cell";
+import { HmErrorBanner } from "@/components/dashboard/hiring-manager-portal-ui";
+import type { HiringManagerSessionListItem } from "@/services/hiring-manager-portal-client.service";
 import {
-  ArrowLeft,
-  Eye,
-  Pencil,
-  RefreshCw,
-  Trash2,
-  Keyboard,
-  ClipboardList,
-  BrainCircuit,
-  PhoneCall,
-  FileQuestion,
-  Users,
-  Calendar,
-  Briefcase
-} from "lucide-react";
-import { getStatusTone } from "@/components/dashboard/hiring-manager-dashboard-data";
-import { HiringManagerPageHeader } from "@/components/dashboard/hiring-manager-page-header";
-import { cn } from "@/lib/utils";
+  HiringManagerSessionDetailsDialog,
+} from "@/components/dashboard/hiring-manager-session-details-dialog";
 import {
-  portalPanelElevatedClass,
-  portalPanelNestedClass,
-} from "@/components/dashboard/portal/portal-design-tokens";
+  PortalEmptyState,
+  PortalPanel,
+  PortalSectionHeader,
+  PortalStatTile,
+} from "@/components/dashboard/portal/portal-ui";
+import { CampaignDetailSkeleton } from "@/components/dashboard/portal/portal-skeletons";
+import {
+  PortalEntityHeader,
+  PortalStatusBadge,
+  PortalWorkQueue,
+  type PortalWorkQueueItem,
+} from "@/components/dashboard/portal/portal-data-ui";
+import { PortalDetailTabs } from "@/components/dashboard/portal/portal-navigation-ui";
+import { HiringManagerSessionCreatePanel } from "@/components/dashboard/hiring-manager-session-create-panel";
+import { SessionAccessShare } from "@/components/dashboard/session-access-share";
 import {
   CandidateResultsDialog,
-  HiringManagerSessionDetailsDialog,
   type ResultsDialogState,
 } from "@/components/dashboard/hiring-manager-session-details-dialog";
+import { getStatusTone } from "@/components/dashboard/hiring-manager-dashboard-data";
+import {
+  portalAlertErrorClass,
+  portalAlertInfoClass,
+  portalBadgeClass,
+  portalLabelClass,
+  portalPanelBorderClass,
+  portalPanelNestedClass,
+  portalPrimaryButtonClass,
+  portalTableHeaderClass,
+  portalTableRowClass,
+  portalTableShellClass,
+} from "@/components/dashboard/portal/portal-design-tokens";
+import {
+  canCreateSessionForCampaign,
+  getSessionCreationApprovalError,
+} from "@/lib/hiring-manager/campaign-session-approval";
+import { getAssessmentSettingsSummary } from "@/lib/hiring-manager/assessment-settings-display";
+import {
+  formatInviteStatusLabel,
+  isCandidateJoined,
+} from "@/lib/hiring-manager/resolve-candidate-display-name";
+import { getHmSessionDisplayName } from "@/lib/hiring-manager/session-display";
+import { cn } from "@/lib/utils";
+import { usePortalBreadcrumbDetail } from "@/components/dashboard/portal/portal-shell";
 import {
   HiringManagerPortalClientService,
   type HiringManagerCampaignDetail,
 } from "@/services/hiring-manager-portal-client.service";
 
-type CampaignSession = HiringManagerCampaignDetail["assessmentSessions"][number];
+const hmBackButtonClass =
+  "h-10 w-fit shrink-0 rounded-xl border border-border bg-background px-3 text-sm font-semibold text-foreground transition-colors hover:bg-muted";
 
-type HiringManagerCampaignDetailProps = {
-  campaignId: string;
-};
+type CampaignWorkspaceTab = "overview" | "candidates" | "sessions" | "assessments";
 
-function getAssessmentVersionSummary(settings?: Record<string, unknown> | null) {
-  if (!settings || typeof settings !== "object") return [];
+const CAMPAIGN_TABS: CampaignWorkspaceTab[] = [
+  "overview",
+  "candidates",
+  "sessions",
+  "assessments",
+];
 
-  return Object.entries(settings)
-    .filter(([key, value]) => key !== "weights" && value && typeof value === "object")
-    .map(([key, value]) => {
-      const config = value as { version?: unknown; difficulty?: unknown; scoringMode?: unknown };
-      const label = key.replace(/-/g, " ");
-      const detail = [
-        config.difficulty ? String(config.difficulty) : null,
-        config.scoringMode ? `${String(config.scoringMode)} scoring` : null,
-      ].filter(Boolean).join(" · ");
-      return {
-        key,
-        label: `${label} v${String(config.version ?? "1.0.0")}`,
-        detail,
-      };
-    });
+function isCampaignWorkspaceTab(value: string | null): value is CampaignWorkspaceTab {
+  return Boolean(value && CAMPAIGN_TABS.includes(value as CampaignWorkspaceTab));
+}
+
+function getAssessmentVersion(
+  assessment: string,
+  campaign: HiringManagerCampaignDetail
+) {
+  const normalizedAssessment = assessment.toLowerCase().replace(/[\s-]/g, "");
+  return getAssessmentSettingsSummary(campaign.assessmentSettings).find((item) => {
+    const normalizedKey = item.key.toLowerCase().replace(/[\s-]/g, "");
+    return (
+      normalizedKey.includes(normalizedAssessment) ||
+      normalizedAssessment.includes(normalizedKey)
+    );
+  });
 }
 
 export function HiringManagerCampaignDetailView({
   campaignId,
-}: HiringManagerCampaignDetailProps) {
+}: {
+  campaignId: string;
+}) {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [campaign, setCampaign] = useState<HiringManagerCampaignDetail | null>(null);
+  const [activeTab, setActiveTab] = useState<CampaignWorkspaceTab>("overview");
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
-  const [removingCandidateId, setRemovingCandidateId] = useState<string | null>(null);
-  const [selectedSession, setSelectedSession] = useState<CampaignSession | null>(null);
-  const [selectedReport, setSelectedReport] = useState<ResultsDialogState | null>(null);
+  const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+  const [isCreateSessionOpen, setIsCreateSessionOpen] = useState(false);
   const [unlockingCandidateId, setUnlockingCandidateId] = useState<string | null>(null);
+  const [selectedReport, setSelectedReport] = useState<ResultsDialogState | null>(null);
+  usePortalBreadcrumbDetail(campaign?.name);
 
-  const loadCampaign = useCallback(async (force = false) => {
-    const startTime = Date.now();
-    if (!force) setIsLoading(true);
-    else setIsRefreshing(true);
-    setError(null);
-    try {
-      const data = await HiringManagerPortalClientService.getCampaignDetail(campaignId, { force });
-      setCampaign(data);
-      setSelectedSession((current) =>
-        current
-          ? data?.assessmentSessions.find((session) => session.id === current.id) ?? null
-          : null
-      );
-    } catch (loadError) {
-      setError(
-        loadError instanceof Error
-          ? loadError.message
-          : "Campaign could not be loaded."
-      );
-    } finally {
-      if (force) {
-        const elapsedTime = Date.now() - startTime;
-        const minSpin = 800; // ms to ensure smooth spin
-        if (elapsedTime < minSpin) {
-          await new Promise((resolve) => setTimeout(resolve, minSpin - elapsedTime));
+  const loadCampaign = useCallback(
+    async (force = false) => {
+      const startedAt = Date.now();
+      if (force) setIsRefreshing(true);
+      else setIsLoading(true);
+      setError(null);
+
+      try {
+        const data = await HiringManagerPortalClientService.getCampaignDetail(
+          campaignId,
+          { force }
+        );
+        setCampaign(data);
+      } catch (loadError) {
+        setError(
+          loadError instanceof Error
+            ? loadError.message
+            : "Campaign could not be loaded."
+        );
+      } finally {
+        if (force) {
+          const remainingSpin = 500 - (Date.now() - startedAt);
+          if (remainingSpin > 0) {
+            await new Promise((resolve) => setTimeout(resolve, remainingSpin));
+          }
         }
+        setIsLoading(false);
+        setIsRefreshing(false);
       }
-      setIsLoading(false);
-      setIsRefreshing(false);
-    }
-  }, [campaignId]);
+    },
+    [campaignId]
+  );
 
   useEffect(() => {
     void loadCampaign();
   }, [loadCampaign]);
 
+  const [activeSession, setActiveSession] = useState<HiringManagerSessionListItem | null>(null);
+
+  useEffect(() => {
+    if (!campaign) return;
+    setActiveSession((current) =>
+      current
+        ? campaign.assessmentSessions.find((session) => session.id === current.id) ?? null
+        : null
+    );
+  }, [campaign]);
+
+  useEffect(() => {
+    const requestedTab = searchParams.get("tab");
+    setActiveTab(isCampaignWorkspaceTab(requestedTab) ? requestedTab : "overview");
+
+    const requestedSessionId = searchParams.get("session");
+    if (requestedSessionId && campaign) {
+      const matched = campaign.assessmentSessions.find((s) => s.id === requestedSessionId);
+      if (matched) setActiveSession(matched);
+    }
+
+    if (
+      searchParams.get("create") === "1" &&
+      campaign &&
+      canCreateSessionForCampaign(campaign.approvalStatus)
+    ) {
+      setIsCreateSessionOpen(true);
+    }
+  }, [campaign, searchParams]);
+
+  const canEditAssessmentStack = campaign?.sessions === 0;
+  const canCreateSession = campaign
+    ? canCreateSessionForCampaign(campaign.approvalStatus)
+    : false;
+  const wasJustCreated = searchParams.get("created") === "1";
+
+  const campaignCandidateCapacity = useMemo(
+    () =>
+      campaign?.assessmentSessions.reduce(
+        (total, session) => total + session.candidateLimit,
+        0
+      ) ?? 0,
+    [campaign]
+  );
+
+  const tabHref = useCallback(
+    (tab: CampaignWorkspaceTab) =>
+      `/hiring-manager-dashboard/campaigns/${encodeURIComponent(campaignId)}?tab=${tab}`,
+    [campaignId]
+  );
+
+  const workItems = useMemo((): PortalWorkQueueItem[] => {
+    if (!campaign) return [];
+    const items: PortalWorkQueueItem[] = [];
+    const approval = (campaign.approvalStatus ?? "").toLowerCase();
+
+    if (approval.includes("pending")) {
+      items.push({
+        id: "awaiting-approval",
+        title: "Waiting for client approval",
+        reason: "Session creation stays locked until the client approves this campaign.",
+        href: tabHref("overview"),
+        actionLabel: "View status",
+        priority: "attention",
+      });
+    }
+
+    if (
+      canCreateSessionForCampaign(campaign.approvalStatus) &&
+      campaign.assessmentSessions.length === 0
+    ) {
+      items.push({
+        id: "create-first-session",
+        title: "Create the first delivery session",
+        reason: "Candidates cannot join until a session exists with access details.",
+        href: `${tabHref("sessions")}&create=1`,
+        actionLabel: "Create session",
+        priority: "critical",
+      });
+    }
+
+    const incomplete = campaign.joinedCandidates.filter((candidate) => {
+      const stack = candidate.assessmentStack ?? campaign.assessmentStack;
+      const results = candidate.results ?? [];
+      return stack.length > 0 && results.length < stack.length;
+    });
+    if (incomplete.length > 0) {
+      items.push({
+        id: "incomplete-candidates",
+        title:
+          incomplete.length === 1
+            ? `${incomplete[0].name} still in progress`
+            : `${incomplete.length} candidates still in progress`,
+        reason: "Open a session workspace to invite, unlock, or review reports.",
+        href: tabHref("candidates"),
+        actionLabel: "Review",
+        priority: "routine",
+      });
+    }
+
+    return items;
+  }, [campaign, tabHref]);
+
+  const selectTab = (tab: CampaignWorkspaceTab) => {
+    setActiveTab(tab);
+    router.replace(
+      `/hiring-manager-dashboard/campaigns/${encodeURIComponent(campaignId)}?tab=${tab}`,
+      { scroll: false }
+    );
+  };
+
+  const openCreateSession = () => {
+    if (!canCreateSession) return;
+    setActiveTab("sessions");
+    setIsCreateSessionOpen(true);
+    router.replace(
+      `/hiring-manager-dashboard/campaigns/${encodeURIComponent(campaignId)}?tab=sessions&create=1`,
+      { scroll: false }
+    );
+  };
+
+  const handleCreateSessionOpenChange = (open: boolean) => {
+    setIsCreateSessionOpen(open);
+    if (!open) {
+      router.replace(
+        `/hiring-manager-dashboard/campaigns/${encodeURIComponent(campaignId)}?tab=sessions`,
+        { scroll: false }
+      );
+      void loadCampaign(true);
+    }
+  };
+
   const deleteCampaign = async () => {
     if (!campaign) return;
-
-    const confirmed = window.confirm(
-      `Delete "${campaign.name}"? This will remove the campaign, its sessions, and candidate application records linked to it.`
-    );
-    if (!confirmed) return;
-
     setIsDeleting(true);
     setError(null);
     try {
@@ -142,470 +324,613 @@ export function HiringManagerCampaignDetailView({
       );
     } finally {
       setIsDeleting(false);
+      setIsDeleteDialogOpen(false);
     }
   };
 
-  const removeCandidate = async (sessionId: string, candidateSessionId: string) => {
-    const confirmed = window.confirm(
-      "Kick this candidate from the session? They will need a fresh invite to rejoin."
-    );
-    if (!confirmed) return;
-
-    setRemovingCandidateId(candidateSessionId);
+  const unlockCandidate = async (candidateSessionId: string) => {
+    setUnlockingCandidateId(candidateSessionId);
     setError(null);
     try {
-      await HiringManagerPortalClientService.removeCandidateFromSession({
-        sessionId,
-        candidateSessionId,
-        reason: "Removed by hiring manager",
-      });
+      await HiringManagerPortalClientService.unlockCandidate(candidateSessionId);
       await loadCampaign(true);
-    } catch (removeError) {
+    } catch (unlockError) {
       setError(
-        removeError instanceof Error
-          ? removeError.message
-          : "Candidate could not be removed from the session."
+        unlockError instanceof Error
+          ? unlockError.message
+          : "Candidate session could not be unlocked."
       );
-    } finally {
-      setRemovingCandidateId(null);
-    }
-  };
-
-  const handleUnlockCandidate = async (candidateSessionId: string) => {
-    setUnlockingCandidateId(candidateSessionId);
-    try {
-      const success = await HiringManagerPortalClientService.unlockCandidate(candidateSessionId);
-      if (success) {
-        await loadCampaign(true);
-      } else {
-        alert("Failed to unlock candidate session.");
-      }
-    } catch (err) {
-      console.error(err);
     } finally {
       setUnlockingCandidateId(null);
     }
   };
 
   if (isLoading) {
-    return (
-      <div className="rounded-lg border border-white/10 bg-[#0b1220] p-6 text-sm text-slate-300">
-        Loading campaign...
-      </div>
-    );
+    return <CampaignDetailSkeleton label="Loading campaign…" />;
   }
 
   if (!campaign) {
     return (
       <div className="space-y-4">
-        <Button
-          variant="outline"
-          className="h-9 rounded-md border-white/10 bg-white/[0.02] px-3 text-sm text-slate-100 hover:!bg-white/10 hover:!text-white dark:hover:!bg-white/[0.08] dark:hover:!text-white transition-colors"
-          asChild
-        >
-          <Link href="/hiring-manager-dashboard/campaigns/">
-            <ArrowLeft className="mr-2 h-4 w-4" />
+        <Button variant="outline" className={hmBackButtonClass} asChild>
+          <Link href="/hiring-manager-dashboard/campaigns">
+            <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" />
             Back to campaigns
           </Link>
         </Button>
-        <div className="rounded-lg border border-red-400/20 bg-red-400/10 p-6 text-sm text-red-100">
+        <div className={cn(portalAlertErrorClass, "text-sm")}>
           {error || "Campaign could not be loaded."}
         </div>
       </div>
     );
   }
 
-  const canEditAssessmentStack = campaign.sessions === 0;
-  const editCampaignLockedReason =
-    "Delete all sessions before editing the assessment stack for this campaign.";
+  const approvalLower = (campaign.approvalStatus ?? "").toLowerCase();
+  const approvalTone = approvalLower.includes("pending")
+    ? "attention"
+    : approvalLower.includes("approved")
+      ? "complete"
+      : approvalLower.includes("reject")
+        ? "critical"
+        : "neutral";
 
   return (
-    <div className="max-w-7xl space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-        <Button
-          variant="outline"
-          className="h-8 w-fit shrink-0 rounded-lg border-white/10 bg-white/[0.02] px-3 text-xs font-semibold text-slate-300 hover:bg-white/[0.06] hover:text-white"
-          asChild
+    <div className="mx-auto w-full max-w-7xl space-y-5 motion-safe:animate-in motion-safe:fade-in motion-safe:duration-500">
+      <Button variant="outline" className={hmBackButtonClass} asChild>
+        <Link href="/hiring-manager-dashboard/campaigns">
+          <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" />
+          Back to campaigns
+        </Link>
+      </Button>
+
+      {wasJustCreated && campaign.approvalStatus === "Pending approval" ? (
+        <p
+          className={cn(portalAlertInfoClass, "text-xs leading-5")}
+          aria-live="polite"
         >
-          <Link href="/hiring-manager-dashboard/campaigns/">
-            <ArrowLeft className="mr-1.5 h-3.5 w-3.5" />
-            Back to campaigns
-          </Link>
-        </Button>
+          Campaign created and sent for client approval. Session creation unlocks
+          after approval.
+        </p>
+      ) : null}
+      {error ? <HmErrorBanner>{error}</HmErrorBanner> : null}
 
-        <TooltipProvider>
-          <div className="flex flex-wrap items-center gap-3">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="inline-flex">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    asChild={canEditAssessmentStack}
-                    disabled={!canEditAssessmentStack}
-                    className="h-9 border-white/10 bg-white/[0.02] text-xs font-semibold text-slate-300 hover:bg-white/[0.06] hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {canEditAssessmentStack ? (
-                      <Link href={`/hiring-manager-dashboard/campaigns/${campaignId}/edit`}>
-                        <Pencil className="mr-1.5 h-3.5 w-3.5" />
-                        Edit campaign
-                      </Link>
-                    ) : (
-                      <>
-                        <Pencil className="mr-1.5 h-3.5 w-3.5" />
-                        Edit campaign
-                      </>
-                    )}
-                  </Button>
-                </span>
-              </TooltipTrigger>
-              {!canEditAssessmentStack ? (
-                <TooltipContent className="max-w-xs border-white/10 bg-slate-950 text-slate-100">
-                  {editCampaignLockedReason}
-                </TooltipContent>
-              ) : null}
-            </Tooltip>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => void loadCampaign(true)}
-              disabled={isRefreshing}
-              className="h-9 border-white/10 bg-white/[0.02] text-xs font-semibold text-slate-300 hover:bg-white/[0.06] hover:text-white"
-            >
-              <RefreshCw className={cn("mr-1.5 h-3.5 w-3.5", isRefreshing && "animate-spin text-primary")} />
-              Refresh
-            </Button>
-            <Button
-              type="button"
-              onClick={deleteCampaign}
-              disabled={isDeleting}
-              className="h-9 rounded-lg bg-red-500/10 border border-red-500/20 px-3.5 text-xs font-semibold text-red-400 hover:bg-red-500/20 hover:text-red-300 transition-all"
-            >
-              <Trash2 className="mr-1.5 h-3.5 w-3.5" />
-              {isDeleting ? "Deleting..." : "Delete Campaign"}
-            </Button>
-          </div>
-        </TooltipProvider>
-      </div>
-
-      <HiringManagerPageHeader
-        eyebrow={`Campaign Workspace // ${campaign.deliveryMode}`}
+      <PortalEntityHeader
+        eyebrow={`Campaign · ${campaign.deliveryMode}`}
         title={campaign.name}
         description={`${campaign.role} · ${campaign.location}`}
-        icon={Briefcase}
-        badge={
-          <Badge className={cn("pointer-events-none rounded-md px-2.5 py-0.5 text-xs font-bold uppercase tracking-wider border-none", getStatusTone(campaign.status))}>
-            {campaign.status}
-          </Badge>
+        status={
+          <>
+            <PortalStatusBadge
+              label={campaign.status ?? "Unknown"}
+              tone="active"
+            />
+            <PortalStatusBadge
+              label={campaign.approvalStatus ?? "Unknown"}
+              tone={approvalTone}
+            />
+          </>
         }
-        notice={
-          error ? (
-            <p className="rounded-xl border border-red-500/20 bg-red-500/10 px-4 py-3 text-xs leading-relaxed text-red-200">
-              {error}
-            </p>
-          ) : null
-        }
-      />
-
-      <div className="w-full">
-        <Card className={cn(portalPanelElevatedClass, "relative overflow-hidden transition-colors duration-300 hover:border-primary/45")}>
-          <div className="absolute top-0 left-0 w-1 h-full bg-gradient-to-b from-indigo-500 to-sky-400" />
-          <CardContent className="p-5 flex flex-col justify-between">
-            <p className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-              <Briefcase className="h-3.5 w-3.5 text-indigo-400" /> Active Assessment Sessions
-            </p>
-            <div className="mt-3 flex items-baseline gap-2">
-              <span className="text-3xl font-black text-white">{campaign.sessions}</span>
-              <span className="text-xs text-slate-500">scheduled events</span>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      <div className="grid gap-5 xl:grid-cols-[1fr_0.9fr]">
-        <Card className={cn(portalPanelNestedClass, "rounded-2xl bg-card/40 backdrop-blur-md shadow-sm")}>
-          <CardHeader className="border-b border-border/40 dark:border-white/5 p-4">
-            <CardTitle className="text-sm font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-              <ClipboardList className="h-4 w-4 text-primary" /> Assessment stack
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-wrap gap-2 p-4">
-            {campaign.assessmentStack.length === 0 ? (
-              <p className="text-xs text-slate-500 italic">No assessments linked.</p>
-            ) : (
-              (() => {
-                const versionSummary = getAssessmentVersionSummary(campaign.assessmentSettings);
-                return campaign.assessmentStack.map((assessment) => {
-                  const Icon = getAssessmentIcon(assessment);
-                  const matchedVersion = versionSummary.find((v) =>
-                    v.key.replace(/-/g, "").toLowerCase().includes(assessment.toLowerCase().replace(/\s+/g, "").replace(/-/g, "")) ||
-                    assessment.toLowerCase().replace(/\s+/g, "").replace(/-/g, "").includes(v.key.replace(/-/g, "").toLowerCase())
-                  );
-                  const displayLabel = matchedVersion
-                    ? `${assessment} v${String((matchedVersion.label.match(/v(.+)$/)?.[1]) ?? "1")}`
-                    : assessment;
-                  return (
-                    <span
-                      key={assessment}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-border/55 bg-muted/40 px-3 py-1.5 text-xs font-semibold text-slate-200 dark:border-white/5 dark:bg-white/[0.02]"
-                      title={matchedVersion?.detail || undefined}
-                    >
-                      <Icon className="h-3.5 w-3.5 text-primary" />
-                      {displayLabel}
+        metadata={[
+          { label: "Starts", value: campaign.startDate },
+          { label: "Ends", value: campaign.endDate },
+          { label: "Next", value: campaign.nextMilestone },
+        ]}
+        action={
+          <TooltipProvider>
+            <div className="flex flex-col gap-2 sm:items-end">
+              {canCreateSession ? (
+                <Button
+                  type="button"
+                  onClick={openCreateSession}
+                  className={cn(portalPrimaryButtonClass, "h-11")}
+                >
+                  <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Create session
+                </Button>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="inline-flex cursor-not-allowed">
+                      <Button
+                        type="button"
+                        disabled
+                        className={cn(
+                          portalPrimaryButtonClass,
+                          "h-11 disabled:cursor-not-allowed disabled:opacity-50"
+                        )}
+                      >
+                        <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+                        Create session
+                      </Button>
                     </span>
-                  );
-                });
-              })()
-            )}
-          </CardContent>
-        </Card>
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-xs">
+                    {getSessionCreationApprovalError(campaign.approvalStatus)}
+                  </TooltipContent>
+                </Tooltip>
+              )}
 
-        <Card className={cn(portalPanelNestedClass, "rounded-2xl bg-card/40 backdrop-blur-md shadow-sm")}>
-          <CardHeader className="border-b border-border/40 dark:border-white/5 p-4">
-            <CardTitle className="text-sm font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-              <Calendar className="h-4 w-4 text-primary" /> Campaign Timeline
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="grid gap-3.5 p-4 text-xs text-slate-300">
-            <div className="flex items-center justify-between border-b border-white/5 pb-2">
-              <span className="text-slate-500">Start Date</span>
-              <span className="font-semibold text-white">{campaign.startDate}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500">End Date</span>
-              <span className="font-semibold text-white">{campaign.endDate}</span>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      <Card className={cn(portalPanelElevatedClass, "rounded-xl shadow-lg")}>
-        <CardHeader className="border-b border-white/10 p-4">
-          <CardTitle className="text-sm font-bold text-slate-400 uppercase tracking-wider">Sessions</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3 p-4">
-          {campaign.assessmentSessions.length === 0 ? (
-            <p className="text-xs text-slate-500 italic">
-              No sessions created yet. Create sessions from the Sessions tab.
-            </p>
-          ) : (
-            campaign.assessmentSessions.map((session) => (
               <div
-                key={session.id}
-                className={cn(portalPanelNestedClass, "grid gap-3 p-4 md:grid-cols-[minmax(0,1fr)_auto] items-center hover:border-primary/20 transition-all duration-300")}
+                role="group"
+                aria-label="Campaign actions"
+                className="flex flex-wrap gap-2 sm:justify-end"
               >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge className={[
-                      "rounded-md border-none text-[10px] font-semibold px-2 py-0.5",
-                      getStatusTone(session.status)
-                    ].join(" ")}>
-                      {session.status}
-                    </Badge>
-                    <span className="break-all text-sm font-semibold text-white">
-                      {session.accessValue}
-                    </span>
-                  </div>
-                  <p className="mt-2 text-xs text-slate-400">
-                    {session.date} · {session.location}
-                  </p>
-                </div>
+                {canEditAssessmentStack ? (
+                  <Button asChild variant="outline" size="sm" className="h-9">
+                    <Link href={`/hiring-manager-dashboard/campaigns/${campaignId}/edit`}>
+                      <Pencil className="mr-2 h-4 w-4" aria-hidden="true" />
+                      Edit
+                    </Link>
+                  </Button>
+                ) : (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="inline-flex cursor-not-allowed">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled
+                          className="h-9 disabled:cursor-not-allowed"
+                        >
+                          <Pencil className="mr-2 h-4 w-4" aria-hidden="true" />
+                          Edit
+                        </Button>
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent className="max-w-xs">
+                      Campaigns cannot be edited once a session exists.
+                    </TooltipContent>
+                  </Tooltip>
+                )}
                 <Button
                   type="button"
                   variant="outline"
-                  className="h-8 rounded-lg border-white/10 bg-white/[0.02] px-3.5 text-xs text-slate-200 hover:!bg-white/10 hover:!text-white dark:hover:!bg-white/[0.08] dark:hover:!text-white transition-colors"
-                  onClick={() => setSelectedSession(session)}
+                  size="sm"
+                  className="h-9"
+                  disabled={isRefreshing}
+                  onClick={() => void loadCampaign(true)}
                 >
-                  <Eye className="mr-1.5 h-3.5 w-3.5" />
-                  View details
+                  <RefreshCw
+                    className={cn("mr-2 h-4 w-4", isRefreshing && "animate-spin")}
+                    aria-hidden="true"
+                  />
+                  {isRefreshing ? "Refreshing…" : "Refresh"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-9 border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  onClick={() => setIsDeleteDialogOpen(true)}
+                >
+                  <Trash2 className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Delete
                 </Button>
               </div>
-            ))
-          )}
-        </CardContent>
-      </Card>
+            </div>
+          </TooltipProvider>
+        }
+      />
 
-      {/* Candidates in Campaign Section */}
-      <Card className={cn(portalPanelElevatedClass, "rounded-xl")}>
-        <CardHeader className="border-b border-white/10 p-5 flex flex-row items-center justify-between">
-          <CardTitle className="text-base font-bold text-white flex items-center gap-2">
-            <Users className="h-5 w-5 text-primary" /> Candidates in Campaign ({campaign.joinedCandidates.length})
-          </CardTitle>
-          <Badge className="pointer-events-none bg-indigo-500/10 text-indigo-400 border-none px-2.5 py-0.5 text-xs font-semibold">
-            Real-time assessment results
-          </Badge>
-        </CardHeader>
-        <CardContent className="p-5">
-          {campaign.joinedCandidates.length === 0 ? (
-            <p className="text-xs text-slate-500 italic text-center py-6">
-              No candidates have joined sessions for this campaign yet.
-            </p>
+      <div className="sticky top-16 z-10 -mx-1 bg-background px-1">
+        <PortalDetailTabs
+          label="Campaign workspace"
+          activeId={activeTab}
+          tabs={[
+            { id: "overview", label: "Overview", href: tabHref("overview") },
+            {
+              id: "candidates",
+              label: "Candidates",
+              href: tabHref("candidates"),
+              count: campaign.joinedCandidates.length,
+            },
+            {
+              id: "sessions",
+              label: "Sessions",
+              href: tabHref("sessions"),
+              count: campaign.assessmentSessions.length,
+            },
+            {
+              id: "assessments",
+              label: "Assessments",
+              href: tabHref("assessments"),
+              count: campaign.assessmentStack.length,
+            },
+          ]}
+        />
+      </div>
+
+      {activeTab === "overview" ? (
+        <div className="space-y-4">
+          <PortalWorkQueue
+            title="What to do next"
+            description="The single next actions that move this campaign forward."
+            items={workItems}
+            emptyTitle="Campaign is on track"
+            emptyDescription="Create sessions, invite candidates, or wait for completions — nothing needs you right now."
+          />
+
+          <div className="grid gap-4 md:grid-cols-3">
+            <PortalStatTile
+              label="Sessions"
+              value={campaign.sessions}
+              detail="delivery windows"
+            />
+            <PortalStatTile
+              label="Candidates"
+              value={campaign.joinedCandidates.length}
+              detail={`of ${campaign.candidateCount} planned`}
+            />
+            <PortalStatTile
+              label="Session capacity"
+              value={campaignCandidateCapacity}
+              detail="places configured"
+            />
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(18rem,0.85fr)]">
+            <PortalPanel padding={false} className="overflow-hidden">
+              <div className={cn("border-b p-4", portalPanelBorderClass)}>
+                <PortalSectionHeader title="Operational summary" />
+              </div>
+              <div className="grid gap-4 p-4 sm:grid-cols-2">
+                <div className={cn(portalPanelNestedClass, "p-4")}>
+                  <p className={portalLabelClass}>Next milestone</p>
+                  <p className="mt-2 text-sm font-semibold text-foreground">
+                    {campaign.nextMilestone}
+                  </p>
+                </div>
+                <div className={cn(portalPanelNestedClass, "p-4")}>
+                  <p className={portalLabelClass}>Delivery</p>
+                  <p className="mt-2 text-sm font-semibold text-foreground">
+                    {campaign.deliveryMode}
+                  </p>
+                  <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                    {campaign.location}
+                  </p>
+                </div>
+              </div>
+            </PortalPanel>
+
+            <PortalPanel padding={false} className="overflow-hidden">
+              <div className={cn("border-b p-4", portalPanelBorderClass)}>
+                <PortalSectionHeader title="Campaign timeline" />
+              </div>
+              <div className="divide-y divide-border p-4 text-sm">
+                <div className="flex items-center justify-between gap-4 pb-3">
+                  <span className="text-muted-foreground">Starts</span>
+                  <span className="text-right font-semibold text-foreground">
+                    {campaign.startDate}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-4 pt-3">
+                  <span className="text-muted-foreground">Ends</span>
+                  <span className="text-right font-semibold text-foreground">
+                    {campaign.endDate}
+                  </span>
+                </div>
+              </div>
+            </PortalPanel>
+          </div>
+        </div>
+      ) : null}
+
+      {activeTab === "sessions" ? (
+        <div className="space-y-4">
+          <div className="flex flex-col gap-3 border-b border-border pb-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-lg font-semibold text-foreground">Campaign sessions</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Open a session to invite candidates, copy join links, and review progress.
+              </p>
+            </div>
+            {canCreateSession ? (
+              <Button
+                type="button"
+                onClick={openCreateSession}
+                className={cn(portalPrimaryButtonClass, "h-10 shrink-0")}
+              >
+                <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+                Create session
+              </Button>
+            ) : (
+              <p className={cn(portalAlertInfoClass, "max-w-md text-xs leading-5")}>
+                {getSessionCreationApprovalError(campaign.approvalStatus)}
+              </p>
+            )}
+          </div>
+
+          {campaign.assessmentSessions.length === 0 ? (
+            <PortalEmptyState
+              title="No sessions yet"
+              description={
+                canCreateSession
+                  ? "Create the first session — delivery format and capacity carry into the form."
+                  : "Session creation becomes available when this campaign is approved."
+              }
+              icon={Calendar}
+              action={
+                canCreateSession ? (
+                  <Button
+                    type="button"
+                    onClick={openCreateSession}
+                    className={cn(portalPrimaryButtonClass, "h-10")}
+                  >
+                    <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+                    Create session
+                  </Button>
+                ) : undefined
+              }
+            />
           ) : (
-            <div className="overflow-x-auto rounded-lg border border-white/10 bg-[#080c16]/30">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.02] text-slate-400 font-semibold uppercase tracking-wider text-[10px]">
-                    <th className="p-3">Candidate</th>
-                    <th className="p-3">Session</th>
-                    <th className="p-3">Assessments Progress</th>
-                    <th className="p-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5 text-slate-200">
-                  {campaign.joinedCandidates.map((candidate) => {
-                    const results = candidate.results ?? [];
-                    const totalCount = Math.max(
-                      candidate.assessmentStack?.length ?? campaign.assessmentStack.length,
-                      results.length,
-                      1
-                    );
-                    const completedCount = results.filter(
-                      (r) => r.completedAt || r.numericScore !== null
-                    ).length;
-                    const completionPercent = Math.round((completedCount / totalCount) * 100);
-                    const progressStatus =
-                      completedCount >= totalCount
-                        ? "completed"
-                        : completedCount > 0
-                          ? "in_progress"
-                          : "not_started";
-
-                    return (
-                      <tr key={candidate.id} className="hover:bg-white/[0.01] transition-colors">
-                        <td className="p-3">
-                          <div className="font-semibold text-white">{candidate.name}</div>
-                          <div className="text-[10px] text-slate-400 mt-0.5">{candidate.email}</div>
-                          {candidate.inviteStatus ? (
-                            <Badge variant="outline" className="mt-1 rounded-md px-1.5 py-0 text-[10px] capitalize">
-                              {candidate.inviteStatus === "registered" ? "Joined" : candidate.inviteStatus}
-                            </Badge>
-                          ) : null}
-                        </td>
-                        <td className="p-3 text-slate-300">
-                          {candidate.sessionName ?? "Main Session"}
-                        </td>
-                        <td className="p-3">
-                          {completedCount >= totalCount ? (
-                            (() => {
-                              const results = candidate.results ?? [];
-                              const stack = candidate.assessmentStack ?? campaign.assessmentStack;
-                              const equalWeight = stack.length > 0 ? 100 / stack.length : 0;
-                              let oScore = 0;
-                              for (const r of results) {
-                                if ((r.completedAt || r.numericScore !== null) && r.numericScore !== null && r.numericScore !== undefined) {
-                                  oScore += (r.numericScore * equalWeight) / 100;
-                                }
-                              }
-                              const roundedScore = Math.round(oScore);
-                              const scoreHue = Math.round(roundedScore * 1.2);
-                              const circumference = 2 * Math.PI * 12;
-                              return (
-                                <div className="flex items-center gap-2">
-                                  <div className="relative h-8 w-8">
-                                    <svg className="h-8 w-8 -rotate-90" viewBox="0 0 32 32" aria-hidden="true">
-                                      <circle cx="16" cy="16" r="12" fill="none" stroke="rgba(255,255,255,0.1)" strokeWidth="3" />
-                                      <circle cx="16" cy="16" r="12" fill="none" stroke={`hsl(${scoreHue}, 72%, 58%)`} strokeLinecap="round" strokeWidth="3" strokeDasharray={circumference} strokeDashoffset={circumference * (1 - roundedScore / 100)} />
-                                    </svg>
-                                    <div className="absolute inset-0 flex items-center justify-center">
-                                      <span className="text-[9px] font-black tabular-nums text-white">{roundedScore}</span>
-                                    </div>
-                                  </div>
-                                  <span className="text-xs font-bold text-muted-foreground">{roundedScore}%</span>
-                                </div>
-                              );
-                            })()
-                          ) : (
-                            <div className="flex items-center gap-3 max-w-[200px]">
-                              <div className="h-1.5 flex-1 rounded-full bg-white/10 overflow-hidden">
-                                <div
-                                  className={[
-                                    "h-full rounded-full transition-all duration-300",
-                                    progressStatus === "completed"
-                                      ? "bg-primary"
-                                      : progressStatus === "in_progress"
-                                        ? "bg-orange-400"
-                                        : "bg-slate-500"
-                                  ].join(" ")}
-                                  style={{ width: `${completionPercent}%` }}
-                                />
-                              </div>
-                              <span className="font-semibold shrink-0 text-slate-300">
-                                {completedCount}/{totalCount}
-                              </span>
-                            </div>
+            <div className="space-y-3">
+              {campaign.assessmentSessions.map((session) => (
+                <PortalPanel key={session.id}>
+                  <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+                    <div className="min-w-0 space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge
+                          className={cn(
+                            "pointer-events-none border-none text-[10px] font-semibold",
+                            getStatusTone(session.status)
                           )}
-                        </td>
-                        <td className="p-3 text-right">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() =>
-                              setSelectedReport({
-                                candidateId: candidate.id,
-                                campaignId: campaign.id,
-                                candidateSessionId: candidate.id,
-                                candidateName: candidate.name,
-                                candidateEmail: candidate.email,
-                                role: campaign.role,
-                                campaignName: campaign.name,
-                              })
-                            }
-                            className="h-8 text-xs text-indigo-400 hover:text-indigo-300 hover:bg-indigo-500/10"
-                          >
-                            View report
-                          </Button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                        >
+                          {session.status}
+                        </Badge>
+                        <Badge
+                          className={cn(
+                            portalBadgeClass,
+                            "pointer-events-none text-[10px]"
+                          )}
+                        >
+                          {session.type}
+                        </Badge>
+                      </div>
+                      <h3 className="break-words text-base font-semibold text-foreground">
+                        {getHmSessionDisplayName(session)}
+                      </h3>
+                      <p className="break-words text-xs leading-5 text-muted-foreground">
+                        {session.date} · {session.location} ·{" "}
+                        {session.candidateCount} of {session.candidateLimit} joined
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        className={cn(portalPrimaryButtonClass, "h-9 px-3 text-xs")}
+                        onClick={() => setActiveSession(session)}
+                      >
+                        <Eye className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                        View session
+                      </Button>
+                      <SessionAccessShare
+                        sessionId={session.id}
+                        accessValue={session.accessValue}
+                      />
+                    </div>
+                  </div>
+                </PortalPanel>
+              ))}
             </div>
           )}
-        </CardContent>
-      </Card>
+        </div>
+      ) : null}
 
-      <HiringManagerSessionDetailsDialog
-        session={selectedSession}
-        open={Boolean(selectedSession)}
-        onOpenChange={(open) => !open && setSelectedSession(null)}
-        campaignName={campaign.name}
-        campaignRole={campaign.role}
-        campaignId={campaign.id}
-        expectedAssessmentCount={campaign.assessmentStack.length}
-        removingCandidateId={removingCandidateId}
-        onKickCandidate={removeCandidate}
-        getResultsHref={(candidate) =>
-          `/hiring-manager-dashboard/candidates/${candidate.id}/?campaignId=${campaign.id}&candidateSessionId=${candidate.id}`
-        }
-        assessmentStack={campaign.assessmentStack}
-        onUnlockCandidate={handleUnlockCandidate}
-        unlockingCandidateId={unlockingCandidateId}
-        onInvitesSent={() => loadCampaign(true)}
+      {activeTab === "candidates" ? (
+        <div className="mt-0 space-y-4">
+          <div className="flex flex-col gap-3 border-b border-border pb-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-lg font-semibold text-foreground">Campaign candidates</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Candidate progress and results for this campaign only.
+              </p>
+            </div>
+            <Button variant="outline" className="h-9 shrink-0" asChild>
+              <Link href="/hiring-manager-dashboard/candidates">
+                <Users className="mr-2 h-4 w-4" aria-hidden="true" />
+                View all candidates
+              </Link>
+            </Button>
+          </div>
+
+          <PortalPanel padding={false}>
+            {campaign.joinedCandidates.length === 0 ? (
+              <PortalEmptyState
+                title="No candidates joined yet"
+                description="Invite candidates from a session workspace once delivery windows exist."
+                icon={Users}
+              />
+            ) : (
+                <div className={portalTableShellClass}>
+                  <table className="w-full border-collapse text-left text-xs text-foreground">
+                    <thead className={portalTableHeaderClass}>
+                      <tr className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        <th className="p-3">Candidate</th>
+                        <th className="p-3">Session</th>
+                        <th className="p-3">Assessment status</th>
+                        <th className="p-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {campaign.joinedCandidates.map((candidate) => {
+                        const results = candidate.results ?? [];
+                        const assessmentStack =
+                          candidate.assessmentStack ?? campaign.assessmentStack;
+                        const inviteLabel = formatInviteStatusLabel(candidate.inviteStatus);
+                        const hasJoined = isCandidateJoined(candidate.inviteStatus);
+
+                        return (
+                          <tr key={candidate.id} className={portalTableRowClass}>
+                            <td className="p-3">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className={cn(
+                                    "h-2 w-2 shrink-0 rounded-full",
+                                    hasJoined ? "bg-success" : "bg-muted-foreground/30"
+                                  )}
+                                  aria-hidden="true"
+                                />
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-semibold text-foreground">
+                                      {candidate.name}
+                                    </span>
+                                    {inviteLabel ? (
+                                      <Badge
+                                        className={cn(
+                                          portalBadgeClass,
+                                          "pointer-events-none border-none px-2 py-0.5 text-[10px] font-semibold"
+                                        )}
+                                      >
+                                        {inviteLabel}
+                                      </Badge>
+                                    ) : null}
+                                  </div>
+                                  <div className="mt-0.5 break-all text-[10px] text-muted-foreground">
+                                    {candidate.email}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="p-3 text-muted-foreground">
+                              {candidate.sessionName ?? "Not assigned"}
+                            </td>
+                            <td className="p-3">
+                              <AssessmentOverallScoreCell
+                                assessmentStack={assessmentStack}
+                                results={results}
+                                assessmentSettings={campaign.assessmentSettings}
+                                resolvedStackSummary={campaign.resolvedStackSummary}
+                              />
+                            </td>
+                            <td className="p-3 text-right">
+                              <Button
+                                asChild
+                                variant="ghost"
+                                size="sm"
+                                className="h-8 text-xs text-primary"
+                              >
+                                <Link href={`/hiring-manager-dashboard/candidates/${candidate.id}/?campaignId=${campaign.id}&from=campaign`}>
+                                  View report
+                                </Link>
+                              </Button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+            )}
+          </PortalPanel>
+        </div>
+      ) : null}
+
+      {activeTab === "assessments" ? (
+        <div className="space-y-4">
+          <div className="border-b border-border pb-4">
+            <h2 className="text-lg font-semibold text-foreground">Assessment stack</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              The assessments, release versions, and campaign-level configuration used for this campaign.
+            </p>
+          </div>
+
+          {campaign.assessmentStack.length === 0 ? (
+            <PortalEmptyState
+              title="No assessments linked"
+              description="Attach assessments when editing the campaign before sessions are created."
+              icon={ClipboardList}
+            />
+          ) : (
+            <div className="space-y-3">
+              {campaign.assessmentStack.map((assessment) => {
+                const Icon = getAssessmentCatalogueIcon(assessment);
+                const version = getAssessmentVersion(assessment, campaign);
+                return (
+                  <PortalPanel
+                    key={assessment}
+                    className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="flex min-w-0 items-start gap-3">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border bg-muted/30 text-primary">
+                        <Icon className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <h3 className="break-words text-sm font-semibold text-foreground">
+                          {assessment}
+                        </h3>
+                        <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                          {version?.detail || "Campaign scoring configuration applied"}
+                        </p>
+                      </div>
+                    </div>
+                    <Badge
+                      className={cn(
+                        portalBadgeClass,
+                        "w-fit shrink-0 px-2.5 py-1 text-xs font-semibold"
+                      )}
+                    >
+                      {version?.label ?? "Current release"}
+                    </Badge>
+                  </PortalPanel>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      <HiringManagerSessionCreatePanel
+        campaign={campaign}
+        open={isCreateSessionOpen}
+        onOpenChange={handleCreateSessionOpenChange}
       />
 
       <CandidateResultsDialog
         resultsDialog={selectedReport}
         onClose={() => setSelectedReport(null)}
       />
+
+      <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {campaign.name}?</AlertDialogTitle>
+            <AlertDialogDescription className="leading-6">
+              This permanently removes the campaign, its sessions, and linked candidate
+              application records. This action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isDeleting}>Keep campaign</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => void deleteCampaign()}
+              disabled={isDeleting}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {isDeleting ? "Deleting…" : "Delete campaign"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <HiringManagerSessionDetailsDialog
+        session={activeSession}
+        open={Boolean(activeSession)}
+        onOpenChange={(open) => {
+          if (!open) setActiveSession(null);
+        }}
+        campaignName={campaign?.name}
+        campaignRole={campaign?.role}
+        campaignId={campaign?.id}
+        expectedAssessmentCount={campaign?.assessmentStack.length}
+        assessmentStack={campaign?.assessmentStack}
+        assessmentSettings={campaign?.assessmentSettings}
+        resolvedStackSummary={campaign?.resolvedStackSummary}
+        onUnlockCandidate={unlockCandidate}
+        unlockingCandidateId={unlockingCandidateId}
+      />
     </div>
   );
-}
-
-function getAssessmentIcon(name: string) {
-  const lowercase = name.toLowerCase();
-  if (lowercase.includes("typing")) {
-    return Keyboard;
-  }
-  if (lowercase.includes("prioriti") || lowercase.includes("order")) {
-    return ClipboardList;
-  }
-  if (lowercase.includes("judgement") || lowercase.includes("sjt") || lowercase.includes("behavior")) {
-    return BrainCircuit;
-  }
-  if (lowercase.includes("call") || lowercase.includes("audio") || lowercase.includes("simulat")) {
-    return PhoneCall;
-  }
-  return FileQuestion;
 }

@@ -21,10 +21,19 @@ export interface AssessmentUiPlugin {
   shellTitle?: string;
   /** Server-side session init before render (typing). */
   requiresServerInit?: boolean;
-  /** Strapi POST path for session init, e.g. `/assessment/typing/session`. */
-  strapiSessionPath?: string;
+  /** Fallback when network/parse fails (typing). */
+  initSessionFallback?: unknown;
+  parseInitSessionResponse?: (body: unknown) => unknown;
   /** Optional HM report performance breakdown panel. */
   reportBreakdown?: ComponentType<AssessmentReportBreakdownProps>;
   /** Returns true when result has expandable HM breakdown content. */
   hasReportBreakdown?: (result: AssessmentReportBreakdownProps["result"]) => boolean;
 }
+
+export type AssessmentHeadlineMetric = { key: string; label: string; suffix?: string; maximumKey?: string };
+export type AssessmentReportUiPlugin = Pick<AssessmentUiPlugin, "slug" | "title" | "description" | "href" | "icon"> & {
+  duration?: string;
+  reportBreakdown: ComponentType<AssessmentReportBreakdownProps>;
+  hasReportBreakdown: (result: AssessmentReportBreakdownProps["result"]) => boolean;
+  headlineMetrics: readonly AssessmentHeadlineMetric[];
+};

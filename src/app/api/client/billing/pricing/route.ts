@@ -1,20 +1,23 @@
 import { NextResponse } from "next/server";
-import { strapiRequest } from "@/services/hiring-manager-campaigns.service";
+import { handleBffRouteError } from "@/lib/auth/bff-route-errors";
+import {
+  createFirebaseBillingApi,
+  platformPricingFromFirebasePrices,
+  requireFirebaseBillingSession,
+} from "@/lib/firebase-billing-api";
 
-import { requireClientSession, handleBffRouteError } from "@/lib/auth/bff-session";
 export async function GET() {
   try {
-    await requireClientSession();
-    const response = await strapiRequest<{ data?: Record<string, unknown> }>("/platform-pricing");
-    return NextResponse.json({ data: response.data ?? {} });
+    const firebaseAuth = await requireFirebaseBillingSession();
+    const billing = createFirebaseBillingApi(
+      firebaseAuth.domainApi,
+      firebaseAuth.firebaseSessionCookie,
+    );
+    const prices = await billing.listPrices();
+    return NextResponse.json({
+      data: platformPricingFromFirebasePrices(prices.prices ?? []),
+    });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Pricing could not be loaded";
-    const status =
-      message === "Authentication required"
-        ? 401
-        : message === "Client access required"
-          ? 403
-          : 500;
-    return NextResponse.json({ error: message }, { status });
+    return handleBffRouteError(error, "Pricing could not be loaded");
   }
 }

@@ -3,11 +3,11 @@ import { encode } from "next-auth/jwt";
 
 export const SESSION_MAX_AGE =
   Number.parseInt(process.env.SESSION_MAX_AGE_SECONDS || "", 10) ||
-  30 * 24 * 60 * 60;
+  12 * 60 * 60;
 
 export const SESSION_IDLE_MAX_AGE =
   Number.parseInt(process.env.SESSION_IDLE_MAX_AGE_SECONDS || "", 10) ||
-  7 * 24 * 60 * 60;
+  30 * 60;
 
 export function getAuthRequestContext(request: Request) {
   const forwardedFor = request.headers.get("x-forwarded-for");
@@ -29,6 +29,7 @@ type AuthUserLike = {
   agreeToMarketing?: boolean | null;
   agreeToTerms?: boolean | null;
   agreeToDataPrivacyPolicy?: boolean | null;
+  totpEnabled?: boolean;
 };
 
 export function buildPublicUser(user: AuthUserLike, role: string) {
@@ -45,6 +46,7 @@ export function buildPublicUser(user: AuthUserLike, role: string) {
     agreeToMarketing: user.agreeToMarketing ?? undefined,
     agreeToTerms: user.agreeToTerms ?? undefined,
     agreeToDataPrivacyPolicy: user.agreeToDataPrivacyPolicy ?? undefined,
+    totpEnabled: user.totpEnabled === true,
   };
 }
 
@@ -68,13 +70,15 @@ type SessionUserFields = {
   firstName?: string;
   lastName?: string;
   role: string;
-  jwt: string;
+  authProvider?: "firebase";
+  firebaseUid?: string;
   organization?: string;
   phone?: string;
   equalityMonitoring?: { completed?: boolean } | Record<string, unknown>;
   agreeToMarketing?: boolean;
   agreeToTerms?: boolean;
   agreeToDataPrivacyPolicy?: boolean;
+  totpEnabled?: boolean;
 };
 
 export async function encodeSessionToken(user: SessionUserFields) {
@@ -93,7 +97,8 @@ export async function encodeSessionToken(user: SessionUserFields) {
       email: user.email,
       name: `${user.firstName || ""} ${user.lastName || ""}`.trim(),
       role: user.role,
-      jwt: user.jwt,
+      authProvider: "firebase",
+      firebaseUid: user.firebaseUid,
       firstName: user.firstName,
       lastName: user.lastName,
       organization: user.organization,
@@ -102,6 +107,7 @@ export async function encodeSessionToken(user: SessionUserFields) {
       agreeToMarketing: user.agreeToMarketing,
       agreeToTerms: user.agreeToTerms,
       agreeToDataPrivacyPolicy: user.agreeToDataPrivacyPolicy,
+      totpEnabled: user.totpEnabled === true,
       lastActivity: now,
     },
   });

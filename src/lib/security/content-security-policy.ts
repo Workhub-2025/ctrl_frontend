@@ -1,30 +1,34 @@
-function stripTrailingSlashes(value: string) {
-  return value.replace(/\/+$/, "");
+/** Vercel Preview injects the live feedback toolbar iframe from vercel.live. */
+export function isVercelPreviewDeployment(): boolean {
+  return process.env.VERCEL_ENV === "preview";
 }
 
-function getStrapiApiUrl() {
-  return stripTrailingSlashes(
-    process.env.STRAPI_API_URL ??
-      process.env.NEXT_PUBLIC_STRAPI_API_URL ??
-      "http://localhost:1337/api"
-  );
-}
+/**
+ * Browser Firebase Auth hosts used by the client SDK (email/password sign-in,
+ * auth iframe, token refresh, optional reCAPTCHA/MFA challenges).
+ * Keep this list tight: Storage and Functions stay server-side via the BFF.
+ */
+const FIREBASE_AUTH_CONNECT_SRC = [
+  "https://identitytoolkit.googleapis.com",
+  "https://securetoken.googleapis.com",
+  "https://www.googleapis.com",
+] as const;
 
-function getOriginFromUrl(raw: string): string | null {
-  try {
-    return new URL(raw).origin;
-  } catch {
-    return null;
-  }
-}
+const FIREBASE_AUTH_FRAME_SRC = [
+  "https://*.firebaseapp.com",
+  "https://*.google.com",
+] as const;
 
-function getStrapiOrigin() {
-  return getOriginFromUrl(getStrapiApiUrl()) ?? "http://localhost:1337";
-}
+const FIREBASE_AUTH_SCRIPT_SRC = [
+  "https://www.gstatic.com",
+  "https://apis.google.com",
+] as const;
+
+const FIREBASE_AUTH_IMG_SRC = ["https://www.gstatic.com"] as const;
 
 /** Builds a production Content-Security-Policy header value. */
-export function buildContentSecurityPolicy(): string {
-  const strapiOrigin = getStrapiOrigin();
+export function buildContentSecurityPolicy(nonce: string): string {
+  const allowVercelLiveFeedback = isVercelPreviewDeployment();
 
   const directives: Record<string, string[]> = {
     "default-src": ["'self'"],
@@ -34,16 +38,40 @@ export function buildContentSecurityPolicy(): string {
     "object-src": ["'none'"],
     "worker-src": ["'self'", "blob:"],
     "manifest-src": ["'self'"],
-    "img-src": ["'self'", "data:", "blob:", strapiOrigin, "https://placehold.co"],
-    "font-src": ["'self'", "data:", "https://fonts.gstatic.com"],
-    "style-src": ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
-    "script-src": ["'self'", "'unsafe-inline'", "'unsafe-eval'", "https://js.stripe.com"],
+    "img-src": [
+      "'self'",
+      "data:",
+      "blob:",
+      "https://placehold.co",
+      ...FIREBASE_AUTH_IMG_SRC,
+      ...(allowVercelLiveFeedback ? ["https://vercel.live"] : []),
+    ],
+    "media-src": ["'self'", "blob:"],
+    "font-src": ["'self'", "data:"],
+    "style-src": ["'self'", "'unsafe-inline'"],
+    "script-src": [
+      "'self'",
+      `'nonce-${nonce}'`,
+      "'strict-dynamic'",
+      "https://js.stripe.com",
+      ...FIREBASE_AUTH_SCRIPT_SRC,
+      ...(allowVercelLiveFeedback ? ["https://vercel.live"] : []),
+    ],
     "connect-src": [
       "'self'",
-      strapiOrigin,
       "https://api.stripe.com",
+      ...FIREBASE_AUTH_CONNECT_SRC,
+      ...(allowVercelLiveFeedback
+        ? ["https://vercel.live", "wss://vercel.live"]
+        : []),
     ],
-    "frame-src": ["'self'", "https://js.stripe.com", "https://checkout.stripe.com"],
+    "frame-src": [
+      "'self'",
+      "https://js.stripe.com",
+      "https://checkout.stripe.com",
+      ...FIREBASE_AUTH_FRAME_SRC,
+      ...(allowVercelLiveFeedback ? ["https://vercel.live"] : []),
+    ],
     "upgrade-insecure-requests": [],
   };
 

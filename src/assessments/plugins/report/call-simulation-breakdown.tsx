@@ -1,265 +1,319 @@
 "use client";
+import { PerformanceInsights } from "./performance-insights";
+import { ScoringTable } from "./scoring-table";
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
-  portalCodeSurfaceClass,
+  portalBadgeClass,
   portalProgressBarClass,
+  portalResultFailClass,
+  portalResultPassClass,
+  portalResultWarnClass,
 } from "@/components/dashboard/portal/portal-design-tokens";
-import type { HiringManagerAssessmentResult } from "@/services/hiring-manager-portal-client.service";
+import { cn } from "@/lib/utils";
+import {
+  BreakdownMetricRow,
+  BreakdownProgressTrack,
+  BreakdownSection,
+  BreakdownSectionTitle,
+  BreakdownStatTile,
+  BreakdownTable,
+  BreakdownTableBody,
+  BreakdownTableCell,
+  BreakdownTableHead,
+  BreakdownTableHeaderCell,
+  BreakdownTableHeaderRow,
+  BreakdownTableRow,
+  BreakdownTableShell,
+} from "./breakdown-ui";
+import {
+  CriticalGates,
+  StandardHeader,
+  asCompetencies,
+  asFlags,
+  numberOrNull,
+} from "./breakdown-common";
 import type { AssessmentReportBreakdownProps } from "./types";
-
-type CallSimulationRun = {
-  runIndex: number;
-  metrics?: Record<string, unknown>;
-};
-
-type CriterionRow = {
-  key: string;
-  displayName: string;
-  critical?: boolean;
-  section: string;
-  score: number;
-  maxScore: number;
-};
-
-function getCallSimulationRuns(result?: HiringManagerAssessmentResult | null): CallSimulationRun[] {
-  const rawCalls = result?.rawData?.calls;
-  const rawSnapshots = result?.rawData?.snapshots;
-  const metricCalls = result?.metrics?.calls;
-  const runs = Array.isArray(metricCalls)
-    ? metricCalls
-    : Array.isArray(rawCalls)
-      ? rawCalls
-      : Array.isArray(rawSnapshots)
-        ? rawSnapshots
-        : [];
-
-  return runs as CallSimulationRun[];
-}
+import { CallSimulationSkillCard, asSkillFeedback } from "./call-simulation-skill-card";
 
 const SECTION_LABELS: Record<string, string> = {
-  caller_information: "Caller Information",
-  system_information: "System Information",
-  intelligence_information: "Intelligence Information",
-  incident_information: "Incident Information",
+  caller: "Caller information",
+  system: "System information",
+  intelligence: "Intelligence information",
+  incident: "Incident information",
 };
 
-const SECTION_KEYS = [
-  "caller_information",
-  "system_information",
-  "intelligence_information",
-  "incident_information",
-];
+const SECTION_ORDER = ["caller", "system", "intelligence", "incident"];
 
-function getRunScore(finalRuns: CallSimulationRun[], runIndex: number, criterionKey: string) {
-  const run = finalRuns.find((r) => r.runIndex === runIndex);
-  const criteria = run?.metrics?.criteria;
-  if (!Array.isArray(criteria)) return "—";
-  const crit = criteria.find((c) => (c as CriterionRow).key === criterionKey) as CriterionRow | undefined;
-  return crit ? `${crit.score} / ${crit.maxScore}` : "—";
+type CriterionEvidence = {
+  criterionId: string;
+  explanation?: string;
+  label?: string;
+  section?: string;
+  critical?: boolean;
+  maxScore?: number;
+  matched?: boolean;
+  awarded?: number;
+  timingBand?: "green" | "amber" | "red";
+  delaySeconds?: number | null;
+  /** 1.3.0+: accepted | not_accepted | pending. */
+  state?: string;
+};
+
+type ScenarioEvidence = {
+  scenarioId: string;
+  points?: number;
+  maximum?: number;
+  sections?: Record<string, { score: number; max: number }>;
+  criteria?: CriterionEvidence[];
+  elapsedSeconds?: number | null;
+};
+
+function timingBandClass(band: string | undefined) {
+  if (band === "green") return portalResultPassClass;
+  if (band === "amber") return portalResultWarnClass;
+  if (band === "red") return portalResultFailClass;
+  return "text-muted-foreground";
 }
 
-export function CallSimulationReportBreakdown({ result }: AssessmentReportBreakdownProps) {
-  const [selectedCallRunIndex, setSelectedCallRunIndex] = useState<number | null>(null);
+function timingBandSummary(criteria: CriterionEvidence[] | undefined) {
+  return (criteria ?? []).reduce(
+    (totals, criterion) => {
+      if (criterion.timingBand === "green") totals.green += 1;
+      else if (criterion.timingBand === "amber") totals.amber += 1;
+      else if (criterion.timingBand === "red") totals.red += 1;
+      return totals;
+    },
+    { green: 0, amber: 0, red: 0 },
+  );
+}
+
+export function CallSimulationReportBreakdown({
+  result,
+}: AssessmentReportBreakdownProps) {
+  const [selectedScenarioId, setSelectedScenarioId] = useState<string | null>(null);
 
   if (!result?.metrics) return null;
+  const metrics = result.metrics;
 
-  const callsList = getCallSimulationRuns(result);
-  const finalRuns = callsList.filter((c) => c.metrics);
+  const scenarios = Array.isArray(metrics.scenarioEvidence)
+    ? (metrics.scenarioEvidence as ScenarioEvidence[])
+    : [];
+  const active =
+    scenarios.find((scenario) => scenario.scenarioId === selectedScenarioId) ??
+    scenarios[0] ??
+    null;
+  const bands = timingBandSummary(active?.criteria);
+  const passed = typeof metrics.passed === "boolean" ? metrics.passed : null;
+  const criticalErrors = numberOrNull(metrics.criticalErrorsCount);
+  const skills = asSkillFeedback(metrics.skillFeedback);
+  // 1.3.0+ (evidence marking) has no critical gates; pending answers matter instead.
+  const evidenceMarked = skills.length > 0;
+  const pendingCount = numberOrNull(metrics.pendingCriteriaCount) ?? 0;
+  const awaitingReview = metrics.scoringStatus === "awaiting_review";
 
-  let activeMetrics = result.metrics as Record<string, unknown>;
-  let activeRunIndex = selectedCallRunIndex;
-
-  if (finalRuns.length > 0) {
-    if (activeRunIndex === null || !finalRuns.some((f) => f.runIndex === activeRunIndex)) {
-      activeRunIndex = finalRuns[0].runIndex;
-    }
-    const matchedRun = finalRuns.find((f) => f.runIndex === activeRunIndex);
-    if (matchedRun?.metrics) {
-      activeMetrics = matchedRun.metrics as Record<string, unknown>;
-    }
-  }
-
-  const criteriaList = (
-    (activeMetrics.criteria as CriterionRow[] | undefined) ??
-    (finalRuns[0]?.metrics?.criteria as CriterionRow[] | undefined) ??
-    []
+  const orderedSections = SECTION_ORDER.filter(
+    (section) => active?.sections?.[section] !== undefined,
   );
 
   return (
     <div className="space-y-5">
-      {finalRuns.length > 1 && (
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-white/5 pb-3">
-          <span className="text-xs font-semibold text-slate-400 mr-2">Select Call:</span>
-          {finalRuns.map((run, idx) => {
-            const runMetrics = run.metrics as Record<string, unknown> | undefined;
-            const isSelected = activeRunIndex === run.runIndex;
+      <div className="border-l-4 border-primary bg-muted p-4 text-sm leading-6 text-foreground">
+        This report contains evidence from a high-fidelity operational simulation.
+        It is not a validated psychometric instrument or an automated hiring decision.
+      </div>
+
+      <CallSimulationSkillCard skills={skills} pendingCount={pendingCount} />
+
+      <StandardHeader metrics={metrics} pendingReview={awaitingReview} />
+      <PerformanceInsights insights={metrics.insights} />
+
+      {scenarios.length > 1 ? (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-border/50 pb-3 dark:border-white/10">
+          <span className="mr-2 text-xs font-semibold text-muted-foreground">
+            Select call
+          </span>
+          {scenarios.map((scenario, index) => {
+            const isSelected = active?.scenarioId === scenario.scenarioId;
             return (
               <Button
-                key={run.runIndex}
+                key={scenario.scenarioId}
                 type="button"
                 variant={isSelected ? "default" : "outline"}
-                onClick={() => setSelectedCallRunIndex(run.runIndex)}
-                className={`h-7 px-3 text-[11px] font-bold rounded-lg transition-all ${
-                  isSelected
-                    ? "bg-primary text-white shadow-lg"
-                    : "text-slate-300 hover:text-white hover:bg-white/5 border-white/10"
-                }`}
+                onClick={() => setSelectedScenarioId(scenario.scenarioId)}
+                className="min-h-11 rounded-lg px-3 text-xs font-semibold"
               >
-                Call {idx + 1} {runMetrics?.passed ? " (Pass)" : " (Review)"}
+                Call {index + 1}
               </Button>
             );
           })}
         </div>
-      )}
+      ) : null}
 
       <div className="grid gap-3 sm:grid-cols-3">
-        <div className="rounded-lg border border-white/5 bg-white/[0.01] p-3.5">
-          <p className="text-xs text-slate-500 font-medium">Scoring Outcome</p>
-          <p
-            className={`mt-1.5 text-2xl font-black ${
-              activeMetrics.passed ? "text-emerald-400" : "text-rose-400"
-            }`}
-          >
-            {activeMetrics.passed ? "PASSED" : "FAILED"}
-          </p>
-        </div>
-        <div className="rounded-lg border border-white/5 bg-white/[0.01] p-3.5">
-          <p className="text-xs text-slate-500 font-medium">Critical Errors</p>
-          <p
-            className={`mt-1.5 text-2xl font-black ${
-              ((activeMetrics.criticalErrorsCount as number) ?? 0) > 0
-                ? "text-rose-400 font-bold"
-                : "text-white"
-            }`}
-          >
-            {(activeMetrics.criticalErrorsCount as number) ?? 0}
-          </p>
-        </div>
-        <div className="rounded-lg border border-white/5 bg-white/[0.01] p-3.5">
-          <p className="text-xs text-slate-500 font-medium">Marks Awarded</p>
-          <p className="mt-1.5 text-2xl font-black text-white">
-            {(activeMetrics.totalEarnedScore as string | number) ?? "0"}{" "}
-            <span className="text-xs font-semibold text-slate-400">
-              / {(activeMetrics.maxScore as string | number) ?? "5.0"}
-            </span>
-          </p>
-        </div>
+        <BreakdownStatTile
+          label="Scoring outcome"
+          value={
+            passed === null
+              ? "Unavailable"
+              : passed
+                ? "STANDARD MET"
+                : awaitingReview
+                  ? "AWAITING REVIEW"
+                  : "STANDARD NOT MET"
+          }
+          valueClassName={cn(
+            "text-lg",
+            passed ? portalResultPassClass : awaitingReview ? portalResultWarnClass : portalResultFailClass,
+          )}
+        />
+        {evidenceMarked ? (
+          <BreakdownStatTile
+            label="Answers awaiting review"
+            value={pendingCount}
+            valueClassName={cn("text-lg", pendingCount > 0 ? portalResultWarnClass : undefined)}
+          />
+        ) : (
+          <BreakdownStatTile
+            label="Critical errors"
+            value={criticalErrors ?? "—"}
+            valueClassName={cn(
+              "text-lg",
+              criticalErrors !== null && criticalErrors > 0 ? portalResultFailClass : undefined,
+            )}
+          />
+        )}
+        <BreakdownStatTile
+          label="Marks awarded"
+          value={numberOrNull(metrics.totalEarnedScore) ?? "—"}
+          suffix={`/ ${numberOrNull(metrics.maxScore) ?? "—"}`}
+        />
       </div>
 
-      <div className="space-y-3.5 rounded-lg border border-white/5 bg-white/[0.01] p-4">
-        <p className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-          Section Performance Breakdown
-        </p>
-        <div className="grid gap-4 sm:grid-cols-2">
-          {SECTION_KEYS.map((secKey) => {
-            const sections = activeMetrics.sections as Record<string, { score: number; max: number }> | undefined;
-            const sec = sections?.[secKey] ?? { score: 0, max: 1.0 };
-            const pct = Math.round((sec.score / sec.max) * 100);
-
-            return (
-              <div key={secKey} className="space-y-1.5">
-                <div className="flex justify-between items-center text-xs">
-                  <span className="text-slate-300 font-medium">
-                    {SECTION_LABELS[secKey] || secKey}
-                  </span>
-                  <span className="font-bold text-white">
-                    {sec.score} / {sec.max} ({pct}%)
-                  </span>
-                </div>
-                <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
-                  <div className={portalProgressBarClass} style={{ width: `${pct}%` }} />
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {criteriaList.length > 0 && (
-        <div className="space-y-2.5">
-          <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            Field scores
-          </p>
-          <div className={portalCodeSurfaceClass}>
-            <table className="w-full max-w-full table-fixed text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-white/15 bg-white/[0.03] text-slate-400 font-semibold uppercase tracking-wider text-[10px]">
-                  <th className="p-3">Field</th>
-                  {finalRuns.length > 1 ? (
-                    finalRuns.map((run, idx) => (
-                      <th key={run.runIndex} className="p-3 text-right">
-                        Call {idx + 1}
-                      </th>
-                    ))
-                  ) : (
-                    <th className="p-3 text-right">Score</th>
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/5 text-slate-200 font-medium">
-                {criteriaList.map((crit) => (
-                  <tr key={crit.key} className="hover:bg-white/[0.02] transition-colors">
-                    <td className="p-3 text-slate-300">
-                      <div className="font-bold flex items-center gap-1.5">
-                        {crit.displayName}
-                        {crit.critical && (
-                          <span className="text-[9px] font-black uppercase bg-red-500/20 text-red-400 px-1 py-0.5 rounded border border-red-500/30">
-                            CRITICAL
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[10px] text-slate-500 mt-0.5">
-                        {SECTION_LABELS[crit.section] || crit.section}
-                      </div>
-                    </td>
-                    {finalRuns.length > 1 ? (
-                      finalRuns.map((run) => (
-                        <td key={run.runIndex} className="p-3 text-right text-white font-extrabold">
-                          {getRunScore(finalRuns, run.runIndex, crit.key)}
-                        </td>
-                      ))
-                    ) : (
-                      <td className="p-3 text-right text-white font-extrabold">
-                        {crit.score} / {crit.maxScore}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {activeMetrics.feedback && typeof activeMetrics.feedback === "object" ? (
-        <div className="space-y-2.5">
-          <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            Qualitative Feedback
-          </p>
-          <div className="grid gap-3 sm:grid-cols-3">
-            {[
-              { label: "Information Capture", key: "information_capture" },
-              { label: "Timeliness & Dispatch", key: "timeliness" },
-              { label: "Operational Understanding", key: "incident_understanding" },
-            ].map(({ label, key }) => {
-              const feedback = activeMetrics.feedback as Record<string, string>;
+      <ScoringTable title="All assessed calls" columns={["Call", "Marks", "Maximum"]} rows={scenarios.map((scenario,index) => [`Call ${index + 1}`, scenario.points, scenario.maximum])} />
+      {orderedSections.length ? (
+        <BreakdownSection title="Section performance breakdown">
+          <div className="grid gap-4 sm:grid-cols-2">
+            {orderedSections.map((section) => {
+              const entry = active!.sections![section]!;
+              const percent =
+                entry.max > 0 ? Math.round((entry.score / entry.max) * 100) : 0;
               return (
-                <div
-                  key={key}
-                  className="rounded-lg border border-white/5 bg-white/[0.01] p-3"
-                >
-                  <p className="text-[10px] uppercase font-bold text-slate-500">{label}</p>
-                  <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
-                    {feedback[key]}
-                  </p>
+                <div key={section} className="space-y-1.5">
+                  <BreakdownMetricRow
+                    label={SECTION_LABELS[section] ?? section}
+                    value={`${entry.score} / ${entry.max} (${percent}%)`}
+                  />
+                  <BreakdownProgressTrack value={percent} className={portalProgressBarClass} />
                 </div>
               );
             })}
           </div>
+        </BreakdownSection>
+      ) : null}
+
+      <BreakdownSection title="Response timing">
+        <p className="text-sm text-muted-foreground">
+          <span className={timingBandClass("green")}>{bands.green} on time</span>
+          {" · "}
+          <span className={timingBandClass("amber")}>{bands.amber} delayed</span>
+          {" · "}
+          <span className={timingBandClass("red")}>{bands.red} late</span>
+          {evidenceMarked
+            ? " — 100%, 80% and 60% of the marks for entries within 4 s, 6 s and later than each detail was spoken, from the final substantive edit."
+            : " — captured against the point each detail was first spoken."}
+        </p>
+      </BreakdownSection>
+
+      {active?.criteria?.length ? (
+        <div className="space-y-2.5">
+          <BreakdownSectionTitle>Field scores</BreakdownSectionTitle>
+          <BreakdownTableShell>
+            <BreakdownTable>
+              <BreakdownTableHead>
+                <BreakdownTableHeaderRow>
+                  <BreakdownTableHeaderCell>Field</BreakdownTableHeaderCell>
+                  <BreakdownTableHeaderCell align="right">Timing</BreakdownTableHeaderCell>
+                  <BreakdownTableHeaderCell align="right">Score</BreakdownTableHeaderCell>
+                </BreakdownTableHeaderRow>
+              </BreakdownTableHead>
+              <BreakdownTableBody>
+                {active.criteria.map((criterion) => (
+                  <BreakdownTableRow key={criterion.criterionId}>
+                    <BreakdownTableCell>
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        {criterion.label ?? criterion.criterionId}
+                        {criterion.critical ? (
+                          <span
+                            className={cn(
+                              portalBadgeClass,
+                              "text-[9px] font-bold uppercase",
+                              portalResultFailClass,
+                            )}
+                          >
+                            Critical
+                          </span>
+                        ) : null}
+                        {criterion.state === "pending" ? (
+                          <span
+                            className={cn(
+                              portalBadgeClass,
+                              "text-[9px] font-bold uppercase",
+                              portalResultWarnClass,
+                            )}
+                          >
+                            Awaiting review
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-muted-foreground">
+                        {SECTION_LABELS[criterion.section ?? ""] ?? criterion.section}
+                      </div>
+                      {criterion.explanation && <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{criterion.explanation}</p>}
+                    </BreakdownTableCell>
+                    <BreakdownTableCell
+                      align="right"
+                      className={timingBandClass(criterion.timingBand)}
+                    >
+                      {criterion.timingBand ?? "—"}
+                    </BreakdownTableCell>
+                    <BreakdownTableCell align="right" className="font-bold">
+                      {criterion.awarded ?? "—"} / {criterion.maxScore ?? "—"}
+                    </BreakdownTableCell>
+                  </BreakdownTableRow>
+                ))}
+              </BreakdownTableBody>
+            </BreakdownTable>
+          </BreakdownTableShell>
         </div>
       ) : null}
+
+      <BreakdownSection title="Weighted competencies">
+        <div className="space-y-4">
+          {asCompetencies(metrics.competencyScores).map((competency) => (
+            <div key={competency.id}>
+              <BreakdownMetricRow
+                label={`${competency.label} · ${competency.weight}% weight`}
+                value={`${Math.round(competency.score)}%`}
+              />
+              <BreakdownProgressTrack
+                value={competency.score}
+                className={portalProgressBarClass}
+              />
+            </div>
+          ))}
+        </div>
+      </BreakdownSection>
+
+      <CriticalGates flags={asFlags(metrics.criticalFlags)} />
+
+      <BreakdownSection title="Integrity events — separate from performance scoring">
+        <p className="text-sm text-muted-foreground">
+          {result.integrityEventCount ?? "Unavailable"} monitored event(s) recorded. Integrity
+          events are reviewed separately and do not alter the performance score.
+        </p>
+      </BreakdownSection>
     </div>
   );
 }

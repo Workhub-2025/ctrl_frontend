@@ -13,10 +13,13 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { PortalClock } from "@/components/dashboard/portal/portal-clock";
+import { PortalMfaNudge } from "@/components/dashboard/portal/portal-mfa-nudge";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { useAuth } from "@/hooks/use-auth";
 import { useAccessibilitySettings } from "@/hooks/use-accessibility-settings";
 import type { AccessibilitySettings } from "@/hooks/use-accessibility-settings";
+import { formatPortalUserLabel } from "@/lib/portal-user-label";
 import { cn } from "@/lib/utils";
 
 type PortalMinimalShellProps = Readonly<{
@@ -40,21 +43,19 @@ function PortalMinimalHeader({
   resetAccessibilitySettings: () => void;
 }) {
   const { user, logout } = useAuth();
-
-  const displayName =
-    user?.name ||
-    `${user?.firstName || ""} ${user?.lastName || ""}`.trim() ||
-    "User";
+  const displayName = formatPortalUserLabel(user);
 
   return (
-    <header className="sticky top-0 z-20 flex h-14 min-w-0 items-center gap-3 border-b border-border/70 bg-background/90 px-3 backdrop-blur-md dark:border-white/6 dark:bg-[#02040a]/75 sm:px-5">
+    <header className="sticky top-0 z-20 flex h-14 min-w-0 items-center gap-3 border-b border-border bg-background px-3 sm:px-5">
       <Link
         href={homeHref}
         className="flex shrink-0 items-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
         aria-label="CTRL home"
       >
         <img
-          src="/assets/newlogo.svg"
+          src="/assets/ctrl-mark.png"
+          width={32}
+          height={32}
           className="logo-adaptive-filter h-8 w-8 scale-125 object-contain object-center"
           alt="CTRL"
         />
@@ -72,6 +73,7 @@ function PortalMinimalHeader({
       )}
 
       <div className="flex shrink-0 items-center gap-1.5">
+        <PortalClock />
         <AccessibilityDropdown
           settings={accessibilitySettings}
           updateSettings={updateAccessibilitySettings}
@@ -83,9 +85,9 @@ function PortalMinimalHeader({
             <Button
               variant="ghost"
               size="icon"
-              className="h-9 w-9 rounded-lg border border-border/60 dark:border-white/10"
+              className="h-9 w-9 rounded-lg border border-border/60"
             >
-              <User className="h-4 w-4" />
+              <User className="h-4 w-4" aria-hidden="true" />
               <span className="sr-only">Profile menu</span>
             </Button>
           </DropdownMenuTrigger>
@@ -99,7 +101,7 @@ function PortalMinimalHeader({
             <DropdownMenuSeparator />
             <DropdownMenuItem asChild>
               <Link href="/profile" className="flex cursor-pointer items-center">
-                <UserCircle className="mr-2 h-4 w-4" />
+                <UserCircle className="mr-2 h-4 w-4" aria-hidden="true" />
                 Profile
               </Link>
             </DropdownMenuItem>
@@ -108,7 +110,7 @@ function PortalMinimalHeader({
               className="cursor-pointer text-destructive focus:text-destructive"
               onClick={() => void logout()}
             >
-              <LogOut className="mr-2 h-4 w-4" />
+              <LogOut className="mr-2 h-4 w-4" aria-hidden="true" />
               Sign out
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -149,8 +151,11 @@ function PortalMinimalFrame({
         updateAccessibilitySettings={updateAccessibilitySettings}
         resetAccessibilitySettings={resetAccessibilitySettings}
       />
-      <main id="main-content" className="min-w-0 flex-1 px-4 py-5 sm:px-6 sm:py-6 md:px-8">
-        <div className={cn("mx-auto w-full", maxWidthClass)}>{children}</div>
+      <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 px-4 py-5 sm:px-6 sm:py-6 md:px-8 focus:outline-none">
+        <div className={cn("mx-auto w-full", maxWidthClass)}>
+          <PortalMfaNudge />
+          {children}
+        </div>
       </main>
     </div>
   );

@@ -2,16 +2,78 @@ import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AuthAPI } from '@/services/auth-api';
 import { IUser } from '@/types/users.types';
-import { updateCurrentUserAction } from '@/app/actions/users.actions';
+import { UserProfileService } from '@/services/user-profile.service';
+import { isFirebaseAuthProvider } from '@/lib/auth/auth-provider';
 import { normalizeRole, routeForRole } from '@/lib/auth/role-model';
 import { clearClientSessionCache, getClientSession, primeClientSession, type ClientAuthSession } from '@/lib/auth/client-session';
 import { useAuthStore } from '@/store/auth.store';
+import {
+    claimSessionAccessCodeWithCookie,
+    completeFirebaseTotpLogin,
+    loginWithFirebase,
+    logoutFirebaseBrowserSession,
+} from '@/lib/firebase-auth-browser';
+import { readPendingSessionJoin } from '@/lib/pending-session-join';
+import { safeCallbackPath } from '@/lib/auth/safe-callback-path';
+
+const useFirebaseAuthentication = isFirebaseAuthProvider();
+
+/** Same-origin relative path only — blocks open redirects via callbackUrl. */
+function safeCallbackPathFromLocation(): string | null {
+    if (typeof window === 'undefined') return null;
+    const raw = new URLSearchParams(window.location.search).get('callbackUrl');
+    return safeCallbackPath(raw);
+}
+
+async function claimPendingJoinIfPresent(): Promise<string | null> {
+    const pending = readPendingSessionJoin();
+    if (!pending) return null;
+    const claimed = await claimSessionAccessCodeWithCookie({
+        accessCode: pending.accessCode,
+        displayName: pending.displayName,
+    });
+    return claimed.redirectPath;
+}
+
+function provisioningRedirectForPendingJoin(redirectPath: string): string {
+    const pending = readPendingSessionJoin();
+    if (pending && redirectPath === '/auth/accept-invitation') {
+        return '/join?verified=1';
+    }
+    return redirectPath;
+}
+
+function invitationAcceptanceDestination(defaultRedirectPath: string): string {
+    const currentQuery = new URLSearchParams(window.location.search);
+    const callbackPath = safeCallbackPathFromLocation();
+    const callbackUrl = callbackPath
+        ? new URL(callbackPath, window.location.origin)
+        : null;
+    const preferCallback =
+        callbackUrl?.pathname === '/auth/accept-invitation' ? callbackPath! : defaultRedirectPath;
+    const destinationPath = provisioningRedirectForPendingJoin(preferCallback);
+    const destination = new URL(destinationPath, window.location.origin);
+    if (destination.pathname === '/auth/accept-invitation') {
+        const invitationToken =
+            currentQuery.get('token') ??
+            currentQuery.get('invitation') ??
+            callbackUrl?.searchParams.get('token');
+        const invitationType =
+            currentQuery.get('type') ?? callbackUrl?.searchParams.get('type');
+        const invitationEmail =
+            currentQuery.get('email') ?? callbackUrl?.searchParams.get('email');
+        if (invitationToken) destination.searchParams.set('token', invitationToken);
+        if (invitationType) destination.searchParams.set('type', invitationType);
+        if (invitationEmail) destination.searchParams.set('email', invitationEmail);
+    }
+    return `${destination.pathname}${destination.search}`;
+}
 
 export function useAuth() {
     const [session, setSession] = useState<ClientAuthSession>(null);
     const [status, setStatus] = useState<'loading' | 'authenticated' | 'unauthenticated'>('loading');
     const router = useRouter();
-    const { setUserProfile, clearUserProfile } = useAuthStore();
+    const { setUserProfile, clearUserProfile, userProfile } = useAuthStore();
 
     const isLoading = status === 'loading';
     const isAuthenticated = status === 'authenticated';
@@ -44,15 +106,16 @@ export function useAuth() {
             return true;
         }
 
-        // For candidates, check if equality monitoring is completed
-        return !!userData.equalityMonitoring && Object.keys(userData.equalityMonitoring).length > 0;
+        // Completed survey, or explicit dismissal (skip without completed: true)
+        if (userData.hasCompletedEqualityMonitoring === true) return true;
+        if (userData.equalityPromptDismissedAt) return true;
+        return userData.equalityMonitoring?.completed === true;
     };
 
     // Helper function to route user after login based on role and profile
     const routeAfterLogin = (userData?: any) => {
         console.log('🔄 Routing user after login:', userData);
 
-        // Get role name - handle both Strapi direct response and NextAuth session formats
         const userRole = normalizeRole(userData?.role || 'candidate');
 
         console.log('🎯 Determined user role:', userRole);
@@ -72,7 +135,7 @@ export function useAuth() {
         }
 
         console.log('👤 Candidate user, redirecting to dashboard');
-        router.push('/candidate-dashboard/');
+        router.push('/candidate-dashboard');
     };
 
     const login = async (email: string, password: string) => {
@@ -83,6 +146,55 @@ export function useAuth() {
             clearClientSessionCache();
             setSession(null);
             setStatus('loading');
+
+            if (useFirebaseAuthentication) {
+                const result = await loginWithFirebase(email, password);
+                if (result.requiresTotp) {
+                    setStatus('unauthenticated');
+                    return { success: true, requiresTotp: true };
+                }
+                if (result.session.provisioningRequired) {
+                    setStatus('unauthenticated');
+                    if (result.session.redirectPath === '/auth/bootstrap') {
+                        return {
+                            success: true,
+                            provisioningRequired: true,
+                            bootstrapRequired: true,
+                            bootstrapStatus: result.session.bootstrapStatus,
+                            redirectPath: result.session.redirectPath,
+                        };
+                    }
+                    // Client navigation preserves Firebase's deliberately
+                    // in-memory user while bootstrap/enrolment is completed.
+                    router.push(
+                        invitationAcceptanceDestination(result.session.redirectPath),
+                    );
+                    return { success: true, provisioningRequired: true };
+                }
+
+                const firebaseUser = {
+                    id: result.session.user.userId,
+                    role: result.session.user.portalRole,
+                    organization: result.session.user.organizationId,
+                    authProvider: 'firebase',
+                };
+                const nextSession: ClientAuthSession = {
+                    user: firebaseUser,
+                    expires: result.session.expiresAt,
+                };
+                primeClientSession(nextSession);
+                setSession(nextSession);
+                setStatus('authenticated');
+                if (result.session.user.portalRole === 'candidate') {
+                    const claimedPath = await claimPendingJoinIfPresent().catch(() => null);
+                    if (claimedPath) {
+                        window.location.assign(claimedPath);
+                        return { success: true };
+                    }
+                }
+                router.push(safeCallbackPathFromLocation() ?? result.session.redirectPath);
+                return { success: true };
+            }
 
             const response = await fetch('/api/auth/login', {
                 method: 'POST',
@@ -106,7 +218,23 @@ export function useAuth() {
                         body.error ?? 'Too many login attempts. Please try again later.'
                     );
                 }
+                if (response.status === 503) {
+                    throw new Error(
+                        body.error ??
+                            'Authentication service is unavailable. Please try again shortly.'
+                    );
+                }
                 throw new Error(body.error ?? 'Authentication failed: wrong user or password');
+            }
+
+            if (body.data?.requiresTotp) {
+                // Keep session bootstrap idle — password step succeeded but session is not established yet.
+                setStatus('unauthenticated');
+                return {
+                    success: true,
+                    requiresTotp: true,
+                    redirectPath: body.data?.redirectPath as string | undefined,
+                };
             }
 
             const userData = body.data?.user;
@@ -121,11 +249,14 @@ export function useAuth() {
                 setSession(nextSession);
                 setStatus('authenticated');
                 setUserProfile(userData as IUser);
-                const destination = redirectPath || routeForRole(userData.role);
+                const destination =
+                    safeCallbackPathFromLocation() ||
+                    redirectPath ||
+                    routeForRole(userData.role);
                 // Hard navigation ensures middleware sees the new session cookie.
                 window.location.assign(destination);
             } else if (redirectPath) {
-                window.location.assign(redirectPath);
+                window.location.assign(safeCallbackPathFromLocation() || redirectPath);
             } else {
                 const freshSession = await getClientSession({ force: true });
                 if (freshSession?.user) {
@@ -141,15 +272,81 @@ export function useAuth() {
         } catch (error) {
             console.error('Login error:', error);
             setStatus('unauthenticated');
-            if (error instanceof Error && error.name === 'TimeoutError') {
-                throw new Error('Login timed out. Check your connection and try again.');
+            if (
+                error instanceof Error &&
+                (error.name === 'TimeoutError' || error.name === 'AbortError')
+            ) {
+                throw new Error(
+                    'Login timed out. Check your connection and try again.'
+                );
             }
+            throw error;
+        }
+    };
+
+    const verifyTotpLogin = async (code: string) => {
+        try {
+            setStatus('loading');
+            if (useFirebaseAuthentication) {
+                const result = await completeFirebaseTotpLogin(code);
+                if (result.requiresTotp) {
+                    throw new Error('Additional verification is required');
+                }
+                if (result.session.provisioningRequired) {
+                    setStatus('unauthenticated');
+                    if (result.session.redirectPath === '/auth/bootstrap') {
+                        return {
+                            success: true,
+                            provisioningRequired: true,
+                            bootstrapRequired: true,
+                            bootstrapStatus: result.session.bootstrapStatus,
+                            redirectPath: result.session.redirectPath,
+                        };
+                    }
+                    router.push(
+                        invitationAcceptanceDestination(result.session.redirectPath),
+                    );
+                    return { success: true, provisioningRequired: true };
+                }
+                const firebaseUser = {
+                    id: result.session.user.userId,
+                    role: result.session.user.portalRole,
+                    organization: result.session.user.organizationId,
+                    authProvider: 'firebase',
+                };
+                const nextSession: ClientAuthSession = {
+                    user: firebaseUser,
+                    expires: result.session.expiresAt,
+                };
+                primeClientSession(nextSession);
+                setSession(nextSession);
+                setStatus('authenticated');
+                if (result.session.user.portalRole === 'candidate') {
+                    const claimedPath = await claimPendingJoinIfPresent().catch(() => null);
+                    if (claimedPath) {
+                        window.location.assign(claimedPath);
+                        return { success: true };
+                    }
+                }
+                router.push(safeCallbackPathFromLocation() ?? result.session.redirectPath);
+                return { success: true };
+            }
+
+            throw new Error('Authenticator verification is only available through Firebase sign-in');
+        } catch (error) {
+            setStatus('unauthenticated');
             throw error;
         }
     };
 
     const register = async (userData: Partial<IUser>) => {
         try {
+            if (useFirebaseAuthentication) {
+                throw new Error(
+                    'Public registration is closed. Create an account from a verified invitation.'
+                );
+            }
+
             console.log('🚀 Starting registration process...');
 
             const response = await fetch('/api/auth/register', {
@@ -191,6 +388,9 @@ export function useAuth() {
             setSession(null);
             setStatus('unauthenticated');
 
+            if (useFirebaseAuthentication) {
+                await logoutFirebaseBrowserSession();
+            }
             await fetch('/api/auth/logout', {
                 method: 'POST',
                 headers: { Accept: 'application/json' },
@@ -205,22 +405,39 @@ export function useAuth() {
 
     const updateProfile = async (updateData: Partial<IUser>) => {
         try {
-            const userId = user?.id || session?.user?.id;
-            if (!userId) {
+            if (!user?.id && !session?.user?.id) {
                 throw new Error('User not authenticated');
             }
 
-            // Bypass strict type checking to allow nullable fields mapped from Partial<IUser>
-            const response = await updateCurrentUserAction(userId, updateData as any);
+            const updatedProfile = await UserProfileService.updateProfile(updateData);
 
-            if (!response.success || !response.data) {
-                throw new Error(response.error || 'Profile update failed');
+            const mergedUser = {
+                ...(userProfile ?? user ?? {}),
+                ...updatedProfile,
+            } as IUser;
+
+            setUserProfile(mergedUser);
+
+            if (session?.user) {
+                const nextSession: ClientAuthSession = {
+                    ...session,
+                    user: {
+                        ...session.user,
+                        firstName: updatedProfile.firstName ?? session.user.firstName,
+                        lastName: updatedProfile.lastName ?? session.user.lastName,
+                        organization: updatedProfile.organization ?? session.user.organization,
+                        phone: updatedProfile.phone ?? session.user.phone,
+                        agreeToMarketing:
+                            updatedProfile.agreeToMarketing ?? session.user.agreeToMarketing,
+                        equalityMonitoring:
+                            updatedProfile.equalityMonitoring ?? session.user.equalityMonitoring,
+                    },
+                };
+                primeClientSession(nextSession);
+                setSession(nextSession);
             }
 
-            const updatedUser = response.data;
-            // Sync updated profile into Zustand store
-            setUserProfile(updatedUser as IUser);
-            return updatedUser;
+            return mergedUser;
         } catch (error) {
             console.error('Profile update error:', error);
             throw error;
@@ -236,6 +453,7 @@ export function useAuth() {
 
         // Auth methods
         login,
+        verifyTotpLogin,
         register,
         logout,
         updateProfile,

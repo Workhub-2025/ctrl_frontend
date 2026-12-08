@@ -1,11 +1,9 @@
 "use client";
 
-import { useMemo, useState, useEffect } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
-import { Badge } from "@/components/ui/badge";
+import { useMemo, useState, useEffect, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -15,34 +13,46 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
 import {
-  BrainCircuit,
-  Headphones,
+  ArrowLeft,
+  ArrowRight,
+  Check,
   Lock,
   Unlock,
   Save,
-  ShieldCheck,
-  SlidersHorizontal,
-  TimerReset,
+  Timer,
 } from "lucide-react";
+import { getAssessmentCatalogueIcon } from "@/assessments/plugins/display";
+import { getAssessmentPlatformEntry, preferredAssessmentReleaseVersion } from "@/lib/assessment-platform-registry";
+import { isPremiumCatalogueTier } from "@/lib/client/entitlements";
 import type { HiringManagerAssessment } from "@/services/hiring-manager-assessments.service";
-import { HiringManagerPortalClientService } from "@/services/hiring-manager-portal-client.service";
+import {
+  HiringManagerPortalClientService,
+  type HiringManagerCampaignListItem,
+} from "@/services/hiring-manager-portal-client.service";
+import { canCreateSessionForCampaign } from "@/lib/hiring-manager/campaign-session-approval";
 import {
   portalAlertErrorClass,
   portalAlertInfoClass,
+  portalBadgeClass,
+  portalEmptyPanelClass,
   portalHeroPanelClass,
+  portalIconWrapClass,
+  portalInputClass,
+  portalLabelClass,
+  portalPanelNestedClass,
   portalPrimaryButtonClass,
+  portalSelectableCardClass,
+  portalSelectableCardGroupClass,
+  portalSelectableCardSelectedClass,
 } from "@/components/dashboard/portal/portal-design-tokens";
+import { PortalRequirementList } from "@/components/dashboard/portal/portal-ui";
+import { PortalStepper } from "@/components/dashboard/portal/portal-navigation-ui";
 import { cn } from "@/lib/utils";
 import { OptionalDateField } from "@/components/dashboard/portal/optional-datetime-fields";
 
 interface CampaignBuilderProps {
   assessments: HiringManagerAssessment[];
-  allowExtremePja?: boolean;
-  allowAdvancedPja?: boolean;
-  allowTypingIntermediate?: boolean;
-  allowTypingExtreme?: boolean;
   allowRemoteDelivery?: boolean;
   allowHybridDelivery?: boolean;
   mode?: "create" | "edit-stack";
@@ -51,6 +61,7 @@ interface CampaignBuilderProps {
     assessmentSlugs: string[];
     assessmentWeights: Record<string, number>;
     assessmentVersions: Record<string, string>;
+    assessmentThresholds?: Record<string, number>;
     typingDifficulty: CampaignDraft["typingDifficulty"];
     prioritisationScoringMode: CampaignDraft["prioritisationScoringMode"];
     deliveryMode: CampaignDraft["deliveryMode"];
@@ -58,31 +69,27 @@ interface CampaignBuilderProps {
 }
 
 type CreateCampaignResponse = {
-  data?: unknown;
+  data?: {
+    campaign?: HiringManagerCampaignListItem;
+  };
   error?: string;
 };
 
-const iconByKey = {
-  typing: TimerReset,
-  "call-simulation": Headphones,
-  "situational-judgement": SlidersHorizontal,
-  prioritisation: BrainCircuit,
-  default: BrainCircuit,
-} satisfies Record<HiringManagerAssessment["iconKey"], typeof BrainCircuit>;
+type DeliveryMode = "in_person" | "remote" | "hybrid";
 
 type CampaignDraft = {
   campaignName: string;
   roleTitle: string;
   location: string;
-  deliveryMode: "in_person" | "remote" | "hybrid";
+  deliveryMode: DeliveryMode;
   candidateVolume: string;
   startDate: string;
-  notes: string;
   assessmentSlugs: string[];
   assessmentWeights: Record<string, number>;
   assessmentVersions: Record<string, string>;
+  assessmentThresholds: Record<string, number>;
   typingDifficulty: "Base" | "Intermediate" | "Extreme";
-  prioritisationScoringMode: "Basic" | "Advanced" | "Extreme";
+  prioritisationScoringMode: "Basic" | "Advanced";
 };
 
 const emptyDraft: CampaignDraft = {
@@ -92,20 +99,71 @@ const emptyDraft: CampaignDraft = {
   deliveryMode: "in_person",
   candidateVolume: "100",
   startDate: "",
-  notes: "",
   assessmentSlugs: [],
   assessmentWeights: {},
   assessmentVersions: {},
+  assessmentThresholds: {},
   typingDifficulty: "Base",
   prioritisationScoringMode: "Basic",
 };
 
-const DEFAULT_ASSESSMENT_VERSION = "1.0.0";
+const DELIVERY_MODES: readonly {
+  id: DeliveryMode;
+  label: string;
+  description: string;
+}[] = [
+  {
+    id: "in_person",
+    label: "In-person",
+    description: "Candidates attend a site and start with a session access code.",
+  },
+  {
+    id: "remote",
+    label: "Remote",
+    description: "Candidates join from anywhere using an emailed invite.",
+  },
+  {
+    id: "hybrid",
+    label: "Hybrid",
+    description: "Run on-site and remote sessions under one campaign.",
+  },
+];
+
+const CANDIDATE_VOLUME_PRESETS = [25, 50, 100, 250];
+
+/**
+ * On-site candidates are identity-checked in the room and start from a session
+ * code, so email confirmation is skipped for in-person campaigns. Anything that
+ * can be delivered remotely keeps verification on.
+ */
+function bypassesEmailConfirmation(deliveryMode: DeliveryMode) {
+  return deliveryMode === "in_person";
+}
+
+function includesOnSiteDelivery(deliveryMode: DeliveryMode) {
+  return deliveryMode !== "remote";
+}
 
 function getVersionOptions(assessment: HiringManagerAssessment) {
-  return assessment.availableVersions.length > 0
-    ? assessment.availableVersions
-    : [{ version: DEFAULT_ASSESSMENT_VERSION, title: `v${DEFAULT_ASSESSMENT_VERSION}`, description: null }];
+  if (assessment.availableVersions.length > 0) {
+    return assessment.availableVersions;
+  }
+  const preferred = preferredAssessmentReleaseVersion(assessment.slug);
+  return [
+    {
+      version: preferred,
+      title: `v${preferred}`,
+      description: null as string | null,
+    },
+  ];
+}
+
+function defaultVersionFor(assessment: HiringManagerAssessment): string {
+  const options = getVersionOptions(assessment);
+  const preferred = preferredAssessmentReleaseVersion(assessment.slug);
+  const match = options.find((option) => option.version === preferred);
+  if (match) return match.version;
+  return options[0]?.version ?? preferred;
 }
 
 function removeRecordKey<T>(record: Record<string, T>, key: string) {
@@ -129,6 +187,17 @@ function formatTotalDuration(seconds: number): string {
   return remaining ? `${hours} hr ${remaining} min` : `${hours} hr`;
 }
 
+function ReviewRow({ label, value }: { label: string; value: ReactNode }) {
+  return (
+    <div className="flex items-start justify-between gap-4 py-1.5">
+      <dt className="shrink-0 text-sm text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 break-words text-right text-sm font-medium text-foreground">
+        {value}
+      </dd>
+    </div>
+  );
+}
+
 function toStartDateTime(value: string) {
   return new Date(`${value}T09:00:00`).toISOString();
 }
@@ -147,10 +216,6 @@ function buildEqualWeights(slugs: string[]) {
 
 export function HiringManagerCampaignBuilder({
   assessments,
-  allowExtremePja = true,
-  allowAdvancedPja = false,
-  allowTypingIntermediate = true,
-  allowTypingExtreme = false,
   allowRemoteDelivery = false,
   allowHybridDelivery = false,
   mode = "create",
@@ -158,13 +223,21 @@ export function HiringManagerCampaignBuilder({
   initialStackDraft,
 }: CampaignBuilderProps) {
   const router = useRouter();
-  const searchParams = useSearchParams();
   const isEditStackMode = mode === "edit-stack";
   const [draft, setDraft] = useState<CampaignDraft>(emptyDraft);
   const [lockedSlugs, setLockedSlugs] = useState<string[]>([]);
-  const [savedMessage, setSavedMessage] = useState<string | null>(null);
+  const [step, setStep] = useState<"details" | "stack">(
+    isEditStackMode ? "stack" : "details"
+  );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+
+  const today = useMemo(() => {
+    const now = new Date();
+    return new Date(now.getTime() - now.getTimezoneOffset() * 60_000)
+      .toISOString()
+      .slice(0, 10);
+  }, []);
 
   useEffect(() => {
     if (!isEditStackMode || !initialStackDraft) return;
@@ -174,6 +247,7 @@ export function HiringManagerCampaignBuilder({
       assessmentSlugs: initialStackDraft.assessmentSlugs,
       assessmentWeights: initialStackDraft.assessmentWeights,
       assessmentVersions: initialStackDraft.assessmentVersions,
+      assessmentThresholds: initialStackDraft.assessmentThresholds ?? current.assessmentThresholds,
       typingDifficulty: initialStackDraft.typingDifficulty,
       prioritisationScoringMode: initialStackDraft.prioritisationScoringMode,
       deliveryMode: initialStackDraft.deliveryMode,
@@ -197,15 +271,65 @@ export function HiringManagerCampaignBuilder({
     0
   );
 
-  const hasRequiredSetup = isEditStackMode
-    ? selectedAssessments.length > 0 && selectedAssessments.every((assessment) => assessment.documentId)
-    : draft.campaignName.trim() &&
-      draft.roleTitle.trim() &&
-      draft.candidateVolume.trim() &&
-      draft.startDate.trim() &&
-      selectedAssessments.length > 0 &&
-      selectedAssessments.every((assessment) => assessment.documentId);
-  const isReady = hasRequiredSetup && assessmentWeightTotal === 100;
+  const candidateVolume = Number.parseInt(draft.candidateVolume, 10);
+  const hasValidCandidateVolume = Number.isInteger(candidateVolume) && candidateVolume >= 1;
+  const hasLoadedAssessments =
+    selectedAssessments.length > 0 &&
+    selectedAssessments.every((assessment) => assessment.documentId);
+
+  const detailRequirements = useMemo(
+    () => [
+      { id: "name", label: "Name the campaign", met: Boolean(draft.campaignName.trim()) },
+      { id: "role", label: "Add the role title", met: Boolean(draft.roleTitle.trim()) },
+      {
+        id: "volume",
+        label: "Set how many candidates you expect",
+        met: hasValidCandidateVolume,
+      },
+      { id: "start", label: "Choose a planned start date", met: Boolean(draft.startDate.trim()) },
+      // On-site assessments must have a venue: ck_campaigns_in_person_location
+      // rejects a blank location for in_person and hybrid campaigns.
+      ...(includesOnSiteDelivery(draft.deliveryMode)
+        ? [
+            {
+              id: "location",
+              label: "Add the site or location",
+              met: Boolean(draft.location.trim()),
+            },
+          ]
+        : []),
+    ],
+    [
+      draft.campaignName,
+      draft.deliveryMode,
+      draft.location,
+      draft.roleTitle,
+      draft.startDate,
+      hasValidCandidateVolume
+    ]
+  );
+
+  const stackRequirements = useMemo(
+    () => [
+      {
+        id: "assessments",
+        label: "Select at least one assessment",
+        met: hasLoadedAssessments,
+      },
+      {
+        id: "weights",
+        label: "Balance the weighting to 100%",
+        met: selectedAssessments.length > 0 && assessmentWeightTotal === 100,
+      },
+    ],
+    [assessmentWeightTotal, hasLoadedAssessments, selectedAssessments.length]
+  );
+
+  const requirements = isEditStackMode
+    ? stackRequirements
+    : [...detailRequirements, ...stackRequirements];
+  const detailsComplete = detailRequirements.every((requirement) => requirement.met);
+  const isReady = requirements.every((requirement) => requirement.met);
 
   const updateDraft = <Key extends keyof CampaignDraft>(
     key: Key,
@@ -215,7 +339,6 @@ export function HiringManagerCampaignBuilder({
       ...current,
       [key]: value,
     }));
-    setSavedMessage(null);
     setErrorMessage(null);
   };
 
@@ -235,6 +358,7 @@ export function HiringManagerCampaignBuilder({
   };
 
   const toggleAssessment = (slug: string) => {
+    const assessment = assessments.find((entry) => entry.slug === slug);
     setDraft((current) => {
       const exists = current.assessmentSlugs.includes(slug);
       const assessmentSlugs = exists
@@ -253,11 +377,15 @@ export function HiringManagerCampaignBuilder({
           ? removeRecordKey(current.assessmentVersions, slug)
           : {
               ...current.assessmentVersions,
-              [slug]: DEFAULT_ASSESSMENT_VERSION,
+              [slug]: assessment
+                ? defaultVersionFor(assessment)
+                : preferredAssessmentReleaseVersion(slug),
             },
+        assessmentThresholds: exists
+          ? removeRecordKey(current.assessmentThresholds, slug)
+          : { ...current.assessmentThresholds, [slug]: 70 },
       };
     });
-    setSavedMessage(null);
     setErrorMessage(null);
   };
 
@@ -325,58 +453,38 @@ export function HiringManagerCampaignBuilder({
         assessmentWeights: newWeights,
       };
     });
-    setSavedMessage(null);
     setErrorMessage(null);
   };
 
   const saveDraft = async () => {
-    setSavedMessage(null);
     setErrorMessage(null);
 
     if (!isReady) {
-      if (assessmentWeightTotal !== 100) {
-        setErrorMessage(
-          isEditStackMode
-            ? "Assessment weights must equal 100% overall before saving."
-            : "Assessment weights must equal 100% overall. Update the selected assessment weights before creating the campaign."
-        );
-      } else {
-        setErrorMessage(
-          isEditStackMode
-            ? "Select at least one assessment before saving."
-            : "Complete the required campaign fields and select assessments loaded from Strapi."
-        );
+      const outstanding = requirements.find((requirement) => !requirement.met);
+      setErrorMessage(
+        outstanding
+          ? `${outstanding.label} before ${isEditStackMode ? "saving" : "creating the campaign"}.`
+          : "Finish the outstanding setup steps first."
+      );
+      if (!isEditStackMode && !detailsComplete) {
+        setStep("details");
       }
       return;
-    }
-
-    if (!isEditStackMode) {
-      const candidateCount = Number.parseInt(draft.candidateVolume, 10);
-      if (!Number.isInteger(candidateCount) || candidateCount < 1) {
-        setErrorMessage("Expected candidates must be at least 1.");
-        return;
-      }
     }
 
     setIsSaving(true);
     try {
       const perAssessmentSettings = selectedAssessments.reduce<Record<string, Record<string, unknown>>>(
         (settings, assessment) => {
-          const version = draft.assessmentVersions[assessment.slug] ?? DEFAULT_ASSESSMENT_VERSION;
+          const version =
+            draft.assessmentVersions[assessment.slug] ??
+            defaultVersionFor(assessment);
           settings[assessment.slug] = {
             version,
-            difficulty: assessment.slug === "typing" ? draft.typingDifficulty : "Base",
-            ...(assessment.slug === "typing"
-              ? {
-                  durationSeconds: 60,
-                  practiceRuns: 1,
-                  assessmentRuns: 3,
-                }
-              : {}),
+            threshold: draft.assessmentThresholds[assessment.slug] ?? 70,
+            ...(assessment.slug === "typing" ? { difficulty: draft.typingDifficulty } : {}),
             ...(assessment.slug === "prioritisation"
-              ? {
-                  scoringMode: draft.prioritisationScoringMode,
-                }
+              ? { scoringMode: draft.prioritisationScoringMode }
               : {}),
           };
           return settings;
@@ -410,12 +518,7 @@ export function HiringManagerCampaignBuilder({
                 .map((assessment) => assessment.documentId)
                 .filter(Boolean),
               assessmentSettings,
-              assessmentMode:
-                draft.deliveryMode === "remote"
-                  ? "remote"
-                  : draft.deliveryMode === "hybrid"
-                    ? "hybrid"
-                    : "in_person",
+              assessmentMode: draft.deliveryMode,
             }),
           }
         );
@@ -431,7 +534,6 @@ export function HiringManagerCampaignBuilder({
         return;
       }
 
-      const candidateCount = Number.parseInt(draft.candidateVolume, 10);
       const response = await fetch("/api/hiring-manager/campaigns", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -440,15 +542,10 @@ export function HiringManagerCampaignBuilder({
           jobRole: draft.roleTitle.trim(),
           campaignType: "external",
           startDate: toStartDateTime(draft.startDate),
-          isOngoing: false,
-          vacancyCount: candidateCount,
-          location: draft.location.trim(),
-          assessmentMode:
-            draft.deliveryMode === "remote"
-              ? "remote"
-              : draft.deliveryMode === "hybrid"
-                ? "hybrid"
-                : "in_person",
+          vacancyCount: candidateVolume,
+          location: includesOnSiteDelivery(draft.deliveryMode) ? draft.location.trim() : "",
+          assessmentMode: draft.deliveryMode,
+          bypassEmailConfirmation: bypassesEmailConfirmation(draft.deliveryMode),
           assessmentDocumentIds: selectedAssessments
             .map((assessment) => assessment.documentId)
             .filter(Boolean),
@@ -461,14 +558,27 @@ export function HiringManagerCampaignBuilder({
         throw new Error(body.error || "Campaign could not be created.");
       }
 
+      const createdCampaign = body.data?.campaign;
+      const createdCampaignId = createdCampaign?.documentId ?? createdCampaign?.id;
+      if (!createdCampaign || !createdCampaignId) {
+        throw new Error("Campaign was created but its workspace could not be identified.");
+      }
+
       HiringManagerPortalClientService.invalidate();
-      const returnTo = searchParams.get("returnTo");
-      const safeReturnTo =
-        returnTo?.startsWith("/hiring-manager-dashboard/")
-          ? returnTo
-          : "/hiring-manager-dashboard/campaigns/";
       router.refresh();
-      router.push(safeReturnTo);
+      if (!canCreateSessionForCampaign(createdCampaign.approvalStatus)) {
+        router.push(
+          "/hiring-manager-dashboard/campaigns/" +
+            encodeURIComponent(createdCampaignId) +
+            "?created=1"
+        );
+      } else {
+        router.push(
+          "/hiring-manager-dashboard/campaigns/" +
+            encodeURIComponent(createdCampaignId) +
+            "?tab=sessions&create=1"
+        );
+      }
     } catch (error) {
       setErrorMessage(
         error instanceof Error
@@ -482,459 +592,698 @@ export function HiringManagerCampaignBuilder({
     }
   };
 
-  return (
-    <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
-      <div className="space-y-5 xl:sticky xl:top-24 self-start max-h-[calc(100vh-120px)] overflow-y-auto pr-1">
-        {!isEditStackMode ? (
-        <Card className={portalHeroPanelClass}>
-          <CardHeader className="border-b border-white/5 p-5">
-            <CardTitle className="text-base font-bold text-white">Campaign details</CardTitle>
-          </CardHeader>
-          <CardContent className="grid gap-4 p-5 md:grid-cols-2">
-            <div className="space-y-2">
-              <Label htmlFor="campaignName" className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Campaign name
-              </Label>
-              <Input
-                id="campaignName"
-                value={draft.campaignName}
-                onChange={(event) => updateDraft("campaignName", event.target.value)}
-                placeholder="e.g. Spring control room intake"
-                className="h-10 border-white/10 bg-white/[0.02] text-slate-100 placeholder:text-slate-500 focus:border-primary/50 focus:ring-1 focus:ring-primary/50 transition-colors"
-              />
+  const selectedDeliveryMode =
+    DELIVERY_MODES.find((option) => option.id === draft.deliveryMode) ?? DELIVERY_MODES[0];
+
+  const detailsPanel = (
+    <div className="space-y-5">
+      <Card className={portalHeroPanelClass}>
+        <CardHeader className="border-b border-border p-5">
+          <CardTitle className="text-base font-bold text-foreground">Campaign details</CardTitle>
+          <p className="text-sm text-muted-foreground">
+            Used across the client portal, candidate invites, and session planning.
+          </p>
+        </CardHeader>
+        <CardContent className="grid gap-4 p-5 md:grid-cols-2">
+          <div className="space-y-2">
+            <Label htmlFor="campaignName" className={portalLabelClass}>
+              Campaign name
+            </Label>
+            <Input
+              id="campaignName"
+              name="campaignName"
+              autoComplete="off"
+              value={draft.campaignName}
+              onChange={(event) => updateDraft("campaignName", event.target.value)}
+              placeholder="e.g. Spring assessment intake"
+              className={cn(portalInputClass, "h-10")}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="roleTitle" className={portalLabelClass}>
+              Role title
+            </Label>
+            <Input
+              id="roleTitle"
+              name="roleTitle"
+              autoComplete="off"
+              value={draft.roleTitle}
+              onChange={(event) => updateDraft("roleTitle", event.target.value)}
+              placeholder="e.g. Call handler"
+              className={cn(portalInputClass, "h-10")}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="candidateVolume" className={portalLabelClass}>
+              Expected candidates
+            </Label>
+            <Input
+              id="candidateVolume"
+              name="candidateVolume"
+              autoComplete="off"
+              inputMode="numeric"
+              value={draft.candidateVolume}
+              onChange={(event) =>
+                updateDraft("candidateVolume", event.target.value.replace(/\D/g, "").slice(0, 4))
+              }
+              className={cn(portalInputClass, "h-10")}
+            />
+            <div className="flex flex-wrap gap-2" aria-label="Expected candidate presets">
+              {CANDIDATE_VOLUME_PRESETS.map((preset) => (
+                <Button
+                  key={preset}
+                  type="button"
+                  variant="outline"
+                  onClick={() => updateDraft("candidateVolume", String(preset))}
+                  className="h-8 px-3 text-xs"
+                >
+                  {preset}
+                </Button>
+              ))}
             </div>
+            <p className="text-xs leading-5 text-muted-foreground">
+              Sets the default capacity for each session you add later.
+            </p>
+          </div>
+          <div className="space-y-2">
+            <OptionalDateField
+              id="startDate"
+              label="Planned start date"
+              value={draft.startDate}
+              onChange={(value) => updateDraft("startDate", value)}
+              min={today}
+            />
+            <p className="text-xs leading-5 text-muted-foreground">
+              Sessions can be scheduled on any date once the campaign is live.
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card className={portalHeroPanelClass}>
+        <CardHeader className="border-b border-border p-5">
+          <CardTitle className="text-base font-bold text-foreground">Delivery</CardTitle>
+          <p className="text-sm text-muted-foreground">
+            How candidates reach the assessment. This decides how they are verified.
+          </p>
+        </CardHeader>
+        <CardContent className="space-y-4 p-5">
+          <div className="grid gap-2 sm:grid-cols-3">
+            {DELIVERY_MODES.map((option) => {
+              const locked =
+                (option.id === "remote" && !allowRemoteDelivery) ||
+                (option.id === "hybrid" && !allowHybridDelivery);
+              const selected = draft.deliveryMode === option.id;
+
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  disabled={locked}
+                  aria-pressed={selected}
+                  onClick={() => updateDraft("deliveryMode", option.id)}
+                  className={cn(
+                    selected ? portalSelectableCardSelectedClass : portalSelectableCardClass,
+                    "flex min-h-24 flex-col gap-1.5 p-3.5 text-left",
+                    locked && "cursor-not-allowed opacity-50"
+                  )}
+                >
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-foreground">{option.label}</span>
+                    {locked ? (
+                      <Lock className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                    ) : selected ? (
+                      <Check className="h-4 w-4 text-primary" aria-hidden="true" />
+                    ) : null}
+                  </span>
+                  <span className="text-xs leading-5 text-muted-foreground">
+                    {option.description}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {!allowRemoteDelivery || !allowHybridDelivery ? (
+            <p className={cn(portalAlertInfoClass, "text-xs leading-5")}>
+              Remote and hybrid delivery need to be switched on for your organisation by a CTRL
+              administrator.
+            </p>
+          ) : null}
+
+          <div className={cn(portalPanelNestedClass, "p-4")}>
+            <p className={portalLabelClass}>Candidate verification</p>
+            <p className="mt-1.5 text-sm leading-relaxed text-foreground">
+              {bypassesEmailConfirmation(draft.deliveryMode)
+                ? "Skipped. On-site candidates are identity-checked in the room and start straight from the session access code."
+                : "Required. Candidates confirm their email address before they can start an assessment."}
+            </p>
+          </div>
+
+          {includesOnSiteDelivery(draft.deliveryMode) ? (
             <div className="space-y-2">
-              <Label htmlFor="roleTitle" className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Role title
-              </Label>
-              <Input
-                id="roleTitle"
-                value={draft.roleTitle}
-                onChange={(event) => updateDraft("roleTitle", event.target.value)}
-                placeholder="Emergency call handler"
-                className="h-10 border-white/10 bg-white/[0.02] text-slate-100 placeholder:text-slate-500 focus:border-primary/50 focus:ring-1 focus:ring-primary/50 transition-colors"
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="location" className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Location
+              <Label htmlFor="location" className={portalLabelClass}>
+                Site or location
               </Label>
               <Input
                 id="location"
+                name="location"
+                autoComplete="off"
                 value={draft.location}
                 onChange={(event) => updateDraft("location", event.target.value)}
-                placeholder="Assessment centre or operational area"
-                className="h-10 border-white/10 bg-white/[0.02] text-slate-100 placeholder:text-slate-500 focus:border-primary/50 focus:ring-1 focus:ring-primary/50 transition-colors"
+                placeholder="e.g. London assessment centre"
+                className={cn(portalInputClass, "h-10")}
               />
+              <p className="text-xs leading-5 text-muted-foreground">
+                Required for on-site delivery. Pre-fills the room field when you
+                create in-person sessions.
+              </p>
             </div>
+          ) : null}
+        </CardContent>
+      </Card>
 
-            <div className="space-y-2">
-              <OptionalDateField
-                id="startDate"
-                label="Planned start"
-                value={draft.startDate}
-                onChange={(value) => updateDraft("startDate", value)}
-              />
-            </div>
-            <div className="space-y-2 md:col-span-2">
-              <Label htmlFor="notes" className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Operational notes
-              </Label>
-              <Textarea
-                id="notes"
-                value={draft.notes}
-                onChange={(event) => updateDraft("notes", event.target.value)}
-                placeholder="Optional notes for recruiters, assessors, or session planning."
-                className="min-h-24 border-white/10 bg-white/[0.02] text-slate-100 placeholder:text-slate-500 focus:border-primary/50 focus:ring-1 focus:ring-primary/50 transition-colors"
-              />
-            </div>
-          </CardContent>
-        </Card>
-        ) : null}
+      <div className="flex justify-end">
+        <Button
+          type="button"
+          onClick={() => setStep("stack")}
+          className={cn(portalPrimaryButtonClass, "h-10 px-5")}
+        >
+          Continue to assessments
+          <ArrowRight className="ml-2 h-4 w-4" aria-hidden="true" />
+        </Button>
+      </div>
+    </div>
+  );
 
-        <Card className={portalHeroPanelClass}>
-          <CardHeader className="border-b border-white/5 p-5">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <CardTitle className="text-base font-bold text-white">
+  const stackPanel = (
+    <div className="space-y-5">
+      <Card className={portalHeroPanelClass}>
+        <CardHeader className="border-b border-border p-5">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <CardTitle className="text-base font-bold text-foreground">
                 Assessment stack
               </CardTitle>
-              <Badge className="w-fit rounded-md border-primary/20 bg-primary/10 text-[10px] font-bold uppercase tracking-wider text-primary hover:bg-primary/10 px-2 py-0.5 pointer-events-none">
-                {assessments.length} active from backend
-              </Badge>
+              <p className="text-sm text-muted-foreground">
+                Pick the assessments candidates will take, then tune each one in place.
+              </p>
             </div>
-          </CardHeader>
-          <CardContent className="space-y-3 p-5">
-            {assessments.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-white/15 bg-white/[0.02] p-6 text-sm leading-6 text-slate-400 text-center">
-                No active assessments came back from Strapi. Start the backend,
-                check role permissions for `assessments`, then refresh this page.
-              </div>
-            ) : (
-              assessments.map((assessment) => {
-                const checked = draft.assessmentSlugs.includes(assessment.slug);
-                const Icon = iconByKey[assessment.iconKey] ?? BrainCircuit;
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <span className={cn(portalBadgeClass, "px-2.5 py-1")}>
+                {selectedAssessments.length} of {assessments.length} selected
+              </span>
+              {selectedAssessments.length > 1 ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setLockedSlugs([]);
+                    updateDraft("assessmentWeights", buildEqualWeights(draft.assessmentSlugs));
+                  }}
+                  className="h-8 px-3 text-xs"
+                >
+                  Distribute equally
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3 p-5">
+          {assessments.length === 0 ? (
+            <div className={portalEmptyPanelClass}>
+              No assessments are available on your plan yet. Refresh the page, and contact your
+              CTRL administrator if this keeps happening.
+            </div>
+          ) : (
+            assessments.map((assessment) => {
+              const checked = draft.assessmentSlugs.includes(assessment.slug);
+              const Icon = getAssessmentCatalogueIcon(assessment.slug);
+              const selectedVersion =
+                draft.assessmentVersions[assessment.slug] ??
+                defaultVersionFor(assessment);
+              const isLocked = lockedSlugs.includes(assessment.slug);
 
-                return (
-                  <div
-                    key={assessment.id}
+              return (
+                <div
+                  key={assessment.id}
+                  className={cn(
+                    checked ? portalSelectableCardSelectedClass : portalSelectableCardClass,
+                    "overflow-hidden"
+                  )}
+                >
+                  <button
+                    type="button"
+                    aria-pressed={checked}
                     onClick={() => toggleAssessment(assessment.slug)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        toggleAssessment(assessment.slug);
-                      }
-                    }}
-                    role="button"
-                    tabIndex={0}
-                    className={`rounded-xl border p-4 text-left transition-all duration-300 cursor-pointer ${
-                      checked
-                        ? "border-primary/45 bg-[#0e172e]/60 shadow-[0_0_20px_rgba(99,102,241,0.08)]"
-                        : "border-white/10 bg-white/[0.02] hover:border-primary/30 hover:bg-[#0e172e]/30"
-                    }`}
+                    className="grid w-full gap-3 p-4 text-left sm:grid-cols-[auto_1fr_auto] sm:items-start"
                   >
-                    <div className="grid gap-3 sm:grid-cols-[auto_1fr_auto] sm:items-start">
-                      <Checkbox
-                        checked={checked}
-                        onCheckedChange={() => toggleAssessment(assessment.slug)}
-                        onClick={(event) => event.stopPropagation()}
-                        className="mt-1.5 border-white/20 data-[state=checked]:border-primary data-[state=checked]:bg-primary rounded-md"
-                        aria-label={`Select ${assessment.title}`}
-                      />
-                      <div className="min-w-0">
-                        <div className="flex min-w-0 items-center gap-3">
-                          <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
-                            checked ? "border-primary/30 bg-primary/15 text-primary" : "border-white/15 bg-white/[0.04] text-slate-400"
-                          }`}>
-                            <Icon className="h-4 w-4" />
-                          </span>
-                          <div className="min-w-0">
-                            <p className="break-words text-sm font-bold leading-5 text-white">
+                    <span
+                      className={cn(
+                        "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border",
+                        checked
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border bg-background"
+                      )}
+                      aria-hidden="true"
+                    >
+                      {checked ? <Check className="h-3.5 w-3.5" /> : null}
+                    </span>
+                    <span className="min-w-0">
+                      <span className="flex min-w-0 items-center gap-3">
+                        <span
+                          className={cn(
+                            portalIconWrapClass,
+                            "h-10 w-10",
+                            checked && "border-primary/30 bg-primary/15 text-primary"
+                          )}
+                        >
+                          <Icon className="h-4 w-4" aria-hidden="true" />
+                        </span>
+                        <span className="min-w-0">
+                          <span className="flex min-w-0 flex-wrap items-center gap-2">
+                            <span className="break-words text-sm font-bold leading-5 text-foreground">
                               {assessment.title}
-                            </p>
-                            <p className="mt-0.5 text-[10px] text-slate-500 font-bold uppercase tracking-wider">
-                              {assessment.skills.slice(0, 3).join(" · ")}
-                            </p>
+                            </span>
+                            {isPremiumCatalogueTier(assessment.entitlementTier) ? (
+                              <span
+                                className={cn(
+                                  portalBadgeClass,
+                                  "shrink-0 px-2 py-0.5 text-[10px] font-semibold"
+                                )}
+                              >
+                                Premium
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className={cn(portalLabelClass, "mt-0.5 block normal-case")}>
+                            {assessment.skills.slice(0, 3).join(" · ")}
+                          </span>
+                        </span>
+                      </span>
+                      <span className="mt-3 block text-xs leading-5 text-muted-foreground">
+                        {assessment.summary}
+                      </span>
+                    </span>
+                    <span className="flex flex-wrap gap-1.5 sm:justify-end">
+                      {(() => {
+                        const mode = getAssessmentPlatformEntry(assessment.slug)?.timerMode ?? "enforced";
+                        return (
+                          <>
+                            <span className={cn(portalBadgeClass, "px-2 py-0.5")}>
+                              {mode === "display_only"
+                                ? `About ${assessment.duration}`
+                                : assessment.duration}
+                            </span>
+                            {/* Stage-timed assessments show the estimate alone —
+                                the internal timer mode is not useful to a hiring manager. */}
+                            {mode === "stage_owned" ? null : (
+                              <span className={cn(portalBadgeClass, "px-2 py-0.5 border-primary/30 text-primary font-medium")}>
+                                {mode === "display_only" ? "Display Only" : "Enforced Timer"}
+                              </span>
+                            )}
+                          </>
+                        );
+                      })()}
+                      {assessment.passingScore !== null ? (
+                        <span className={cn(portalBadgeClass, "px-2 py-0.5")}>
+                          Pass {assessment.passingScore}%
+                        </span>
+                      ) : null}
+                    </span>
+                  </button>
+
+                  {checked ? (
+                    <div className="space-y-4 border-t border-border bg-background/40 p-4">
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <div className="space-y-2">
+                          <Label
+                            htmlFor={`weight-${assessment.slug}`}
+                            className={portalLabelClass}
+                          >
+                            Weighting
+                          </Label>
+                          <div className="flex items-center gap-2">
+                            <Input
+                              id={`weight-${assessment.slug}`}
+                              name={`weight-${assessment.slug}`}
+                              autoComplete="off"
+                              type="number"
+                              min="0"
+                              max="100"
+                              value={draft.assessmentWeights[assessment.slug] ?? 0}
+                              disabled={isLocked}
+                              onChange={(event) => {
+                                // Typing into a field showing "0" leaves "010".
+                                // The parse gives the same number the field is
+                                // already bound to, so React sees no state change
+                                // and the stray zero stays in the DOM — strip it
+                                // from the element itself as it is typed.
+                                const raw = event.target.value;
+                                const trimmed = raw.replace(/^0+(?=\d)/, "");
+                                if (trimmed !== raw) event.target.value = trimmed;
+                                updateAssessmentWeight(assessment.slug, trimmed);
+                              }}
+                              className={cn(portalInputClass, "h-10")}
+                            />
+                            <span className="text-xs font-bold text-muted-foreground">%</span>
+                            {draft.assessmentSlugs.length > 1 ? (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="icon"
+                                onClick={() => toggleLockSlug(assessment.slug)}
+                                className="h-10 w-10 shrink-0"
+                                aria-pressed={isLocked}
+                                title={
+                                  isLocked
+                                    ? "Weight locked — other assessments absorb changes"
+                                    : "Lock this weight"
+                                }
+                              >
+                                {isLocked ? (
+                                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                                ) : (
+                                  <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                                )}
+                                <span className="sr-only">
+                                  {isLocked ? "Unlock weighting" : "Lock weighting"}
+                                </span>
+                              </Button>
+                            ) : null}
                           </div>
                         </div>
-                        <p className="mt-3 text-xs leading-5 text-slate-400">
-                          {assessment.summary}
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5 sm:justify-end">
-                        <Badge className="rounded-md border-white/10 bg-white/5 text-[10px] font-semibold text-slate-300 hover:bg-white/5 px-2 py-0.5 pointer-events-none">
-                          {assessment.duration}
-                        </Badge>
-                        {assessment.passingScore !== null && (
-                          <Badge className="rounded-md border-white/10 bg-white/5 text-[10px] font-semibold text-slate-300 hover:bg-white/5 px-2 py-0.5 pointer-events-none">
-                            Pass {assessment.passingScore}%
-                          </Badge>
-                        )}
+
+                        <div className="space-y-2">
+                          <Label
+                            htmlFor={`threshold-${assessment.slug}`}
+                            className={portalLabelClass}
+                          >
+                            Assessment pass rate
+                          </Label>
+                          <div className="flex items-center gap-2">
+                            <Input
+                              id={`threshold-${assessment.slug}`}
+                              name={`threshold-${assessment.slug}`}
+                              autoComplete="off"
+                              type="number"
+                              min="0"
+                              max="100"
+                              step="1"
+                              value={draft.assessmentThresholds[assessment.slug] ?? 70}
+                              onChange={(event) => {
+                                const next = Math.max(
+                                  0,
+                                  Math.min(100, Number.parseInt(event.target.value || "0", 10))
+                                );
+                                setDraft((current) => ({
+                                  ...current,
+                                  assessmentThresholds: {
+                                    ...current.assessmentThresholds,
+                                    [assessment.slug]: next,
+                                  },
+                                }));
+                              }}
+                              className={cn(portalInputClass, "h-10")}
+                            />
+                            <span className="text-xs font-bold text-muted-foreground">%</span>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <Label className={portalLabelClass}>Select module</Label>
+                          <Select
+                            value={selectedVersion}
+                            onValueChange={(value) =>
+                              setDraft((current) => ({
+                                ...current,
+                                assessmentVersions: {
+                                  ...current.assessmentVersions,
+                                  [assessment.slug]: value,
+                                },
+                              }))
+                            }
+                          >
+                            <SelectTrigger className={cn(portalInputClass, "h-10 text-sm")}>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {getVersionOptions(assessment).map((version) => (
+                                <SelectItem key={version.version} value={version.version}>
+                                  {version.title || `v${version.version}`}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+
+                        {assessment.slug === "typing" ? (
+                          <div className="space-y-2">
+                            <Label className={portalLabelClass}>Typing difficulty</Label>
+                            <Select
+                              value={draft.typingDifficulty}
+                              onValueChange={(value) =>
+                                updateDraft(
+                                  "typingDifficulty",
+                                  value as CampaignDraft["typingDifficulty"]
+                                )
+                              }
+                            >
+                              <SelectTrigger className={cn(portalInputClass, "h-10 text-sm")}>
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="Base">Base</SelectItem>
+                                <SelectItem value="Intermediate">Intermediate</SelectItem>
+                                <SelectItem value="Extreme">Extreme</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        ) : null}
+
+                        {assessment.slug === "prioritisation" ? (
+                          <div className="space-y-2">
+                            <Label className={portalLabelClass}>Scoring mode</Label>
+                            <Select
+                              value={draft.prioritisationScoringMode}
+                              onValueChange={(value) =>
+                                updateDraft(
+                                  "prioritisationScoringMode",
+                                  value as CampaignDraft["prioritisationScoringMode"]
+                                )
+                              }
+                            >
+                              <SelectTrigger className={cn(portalInputClass, "h-10 text-sm")}>
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="Basic">Basic</SelectItem>
+                                <SelectItem value="Advanced">Advanced</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        ) : null}
                       </div>
                     </div>
-                  </div>
-                );
-              })
-            )}
-          </CardContent>
-        </Card>
-      </div>
+                  ) : null}
+                </div>
+              );
+            })
+          )}
+        </CardContent>
+      </Card>
 
-      <aside className="space-y-4">
-        <Card className={cn(portalHeroPanelClass, "sticky top-24")}>
-          <CardHeader className="border-b border-white/5 p-5">
-            <CardTitle className="text-base font-bold text-white">
-              {isEditStackMode ? "Update campaign setup" : "Campaign review"}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4 p-5">
-            <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4">
-              <p className="text-[10px] uppercase font-bold tracking-wider text-slate-500">
-                Delivery mode
-              </p>
-              <div className="mt-3 grid gap-2">
-                {(["in_person", "remote", "hybrid"] as const).map((mode) => {
-                  const isRemote = mode === "remote";
-                  const isHybrid = mode === "hybrid";
-                  const locked = (isRemote && !allowRemoteDelivery) || (isHybrid && !allowHybridDelivery);
-                  
-                  return (
-                     <button
-                       key={mode}
-                       type="button"
-                       disabled={locked}
-                       onClick={() => updateDraft("deliveryMode", mode)}
-                       className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs font-bold uppercase tracking-wider transition-all duration-300 ${
-                         draft.deliveryMode === mode
-                           ? "border-primary/45 bg-primary/10 text-white shadow-[0_0_15px_rgba(99,102,241,0.1)]"
-                           : "border-white/10 bg-white/[0.02] text-slate-400 hover:bg-white/[0.05] hover:text-slate-300"
-                       } ${locked ? "cursor-not-allowed opacity-50" : ""}`}
-                     >
-                       {mode.replace("_", " ").replace("-", " ")}
-                       {locked && <Lock className="h-3.5 w-3.5 text-muted-foreground" />}
-                     </button>
-                  );
-                })}
-              </div>
-              {(!allowRemoteDelivery || !allowHybridDelivery) && (
-                <p className={cn(portalAlertInfoClass, "mt-3 text-[10px] leading-relaxed")}>
-                  Remote and Hybrid options require client feature activation by an administrator.
-                </p>
-              )}
-            </div>
+      {!isEditStackMode ? (
+        <div className="flex justify-start">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setStep("details")}
+            className="h-10 px-4"
+          >
+            <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" />
+            Back to campaign details
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
 
-            <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4">
-              <div className="flex items-center justify-between">
-                <p className="text-[10px] uppercase font-bold tracking-wider text-slate-500">
-                  Selected stack
-                </p>
-                {selectedAssessments.length > 1 && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setLockedSlugs([]);
-                      updateDraft("assessmentWeights", buildEqualWeights(draft.assessmentSlugs));
-                    }}
-                    className="h-6 rounded-md px-2 text-[9px] font-bold uppercase tracking-wider text-indigo-400 hover:bg-indigo-400/10 hover:text-indigo-300 transition-colors"
+  return (
+    <div className="space-y-5">
+      {!isEditStackMode ? (
+        <PortalStepper
+          label="Campaign setup steps"
+          activeId={step}
+          onSelect={(id) => setStep(id as "details" | "stack")}
+          steps={[
+            {
+              id: "details",
+              label: "Campaign details",
+              description: "Role, volume, delivery",
+              complete: detailsComplete,
+            },
+            {
+              id: "stack",
+              label: "Assessments",
+              description: "Stack and weighting",
+              complete: stackRequirements.every((requirement) => requirement.met),
+            },
+          ]}
+        />
+      ) : null}
+
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,24rem)] xl:items-start">
+        {step === "details" && !isEditStackMode ? detailsPanel : stackPanel}
+
+        <section className="space-y-4 xl:sticky xl:top-20 xl:max-h-[calc(100dvh-6rem)] xl:overflow-y-auto xl:overscroll-contain">
+          <Card className={portalHeroPanelClass}>
+            <CardHeader className="border-b border-border p-5">
+              <CardTitle className="text-base font-bold text-foreground">
+                {isEditStackMode ? "Stack review" : "Campaign review"}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4 p-5">
+              {!isEditStackMode ? (
+                <dl className="divide-y divide-border">
+                  <ReviewRow
+                    label="Campaign"
+                    value={draft.campaignName.trim() || "Not set"}
+                  />
+                  <ReviewRow label="Role" value={draft.roleTitle.trim() || "Not set"} />
+                  <ReviewRow
+                    label="Candidates"
+                    value={hasValidCandidateVolume ? candidateVolume : "Not set"}
+                  />
+                  <ReviewRow
+                    label="Planned start"
+                    value={
+                      draft.startDate
+                        ? new Date(`${draft.startDate}T09:00:00`).toLocaleDateString("en-GB", {
+                            day: "2-digit",
+                            month: "short",
+                            year: "numeric",
+                          })
+                        : "Not set"
+                    }
+                  />
+                  <ReviewRow label="Delivery" value={selectedDeliveryMode.label} />
+                  <ReviewRow
+                    label="Email verification"
+                    value={
+                      bypassesEmailConfirmation(draft.deliveryMode) ? "Skipped" : "Required"
+                    }
+                  />
+                  {includesOnSiteDelivery(draft.deliveryMode) && draft.location.trim() ? (
+                    <ReviewRow label="Location" value={draft.location.trim()} />
+                  ) : null}
+                </dl>
+              ) : null}
+
+              <div className={cn(portalSelectableCardGroupClass, "space-y-3")}>
+                <div className="flex items-center justify-between gap-3">
+                  <p className={portalLabelClass}>Selected stack</p>
+                  <span
+                    className={cn(
+                      "text-sm font-semibold tabular-nums",
+                      selectedAssessments.length === 0 || assessmentWeightTotal === 100
+                        ? "text-foreground"
+                        : "text-destructive"
+                    )}
                   >
-                    Distribute Equally
-                  </Button>
-                )}
-              </div>
-              <div className="mt-3 space-y-2">
+                    {assessmentWeightTotal}%
+                  </span>
+                </div>
                 {selectedAssessments.length === 0 ? (
-                  <p className="text-xs leading-normal text-slate-500 italic">
-                    Select at least one assessment from the stack on the left.
+                  <p className="text-sm leading-relaxed text-muted-foreground">
+                    Nothing selected yet. Choose assessments to build the stack.
                   </p>
                 ) : (
-                  selectedAssessments.map((assessment, index) => (
-                    <div
-                      key={assessment.slug}
-                      className="rounded-xl border border-white/10 bg-white/[0.01] px-3 py-3"
-                    >
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-[10px] text-slate-500 font-bold">
-                          {String(index + 1).padStart(2, "0")}
+                  <ol className="space-y-1.5">
+                    {selectedAssessments.map((assessment, index) => (
+                      <li
+                        key={assessment.slug}
+                        className="flex items-center justify-between gap-3 text-sm"
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span className="tabular-nums text-muted-foreground">
+                            {String(index + 1).padStart(2, "0")}
+                          </span>
+                          <span className="truncate font-medium text-foreground">
+                            {assessment.title}
+                          </span>
                         </span>
-                        <span className="min-w-0 flex-1 break-words text-xs font-bold text-slate-100">
-                          {assessment.title}
+                        <span className="shrink-0 tabular-nums text-muted-foreground">
+                          {draft.assessmentWeights[assessment.slug] ?? 0}%
                         </span>
-                        <span className="text-[10px] text-slate-500 font-semibold">
-                          {assessment.duration}
-                        </span>
-                      </div>
-                      {assessment.slug === "typing" && (
-                        <div className="mt-3 space-y-2">
-                          <Label className="text-[10px] uppercase font-bold tracking-wider text-slate-500">
-                            Typing level
-                          </Label>
-                          <div className="mt-2 grid gap-1.5">
-                            {(["Base", "Intermediate", "Extreme"] as const).map((level) => {
-                              const isIntermediate = level === "Intermediate";
-                              const isExtreme = level === "Extreme";
-                              const isDisabled = (isIntermediate && !allowTypingIntermediate) || (isExtreme && !allowTypingExtreme);
-                              const isActive = draft.typingDifficulty === level;
-                              return (
-                                <button
-                                  key={level}
-                                  type="button"
-                                  disabled={isDisabled}
-                                  onClick={() => !isDisabled && updateDraft("typingDifficulty", level)}
-                                  className={`flex items-center justify-center rounded-xl border px-3 py-2 text-xs font-semibold transition-all duration-300 ${
-                                    isDisabled
-                                      ? "border-white/5 bg-white/[0.01] text-slate-600 cursor-not-allowed"
-                                      : isActive
-                                      ? "border-primary/45 bg-primary/10 text-white shadow-[0_0_15px_rgba(99,102,241,0.1)]"
-                                      : "border-white/10 bg-white/[0.02] text-slate-400 hover:bg-white/[0.05] hover:text-slate-300"
-                                  }`}
-                                >
-                                  {level} {isDisabled && "🔒"}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-                      <div className="mt-3 space-y-2">
-                        <Label className="text-[10px] uppercase font-bold tracking-wider text-slate-500">
-                          Data version
-                        </Label>
-                        <Select
-                          value={draft.assessmentVersions[assessment.slug] ?? DEFAULT_ASSESSMENT_VERSION}
-                          onValueChange={(value) =>
-                            setDraft((current) => ({
-                              ...current,
-                              assessmentVersions: {
-                                ...current.assessmentVersions,
-                                [assessment.slug]: value,
-                              },
-                            }))
-                          }
-                        >
-                          <SelectTrigger className="h-9 rounded-xl border-white/10 bg-white/[0.02] text-xs text-slate-100 focus:ring-2 focus:ring-primary">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {getVersionOptions(assessment).map((version) => (
-                              <SelectItem key={version.version} value={version.version}>
-                                {version.title || `v${version.version}`}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      {assessment.slug === "prioritisation" && (
-                        <div className="mt-3 space-y-2">
-                          <Label className="text-[10px] uppercase font-bold tracking-wider text-slate-500">
-                            Scoring Mode
-                          </Label>
-                          <div className="mt-2 grid gap-1.5">
-                            {(["Basic", "Advanced", "Extreme"] as const).map((mode) => {
-                              const isAdvanced = mode === "Advanced";
-                              const isExtreme = mode === "Extreme";
-                              const isDisabled = (isAdvanced && !allowAdvancedPja) || (isExtreme && !allowExtremePja);
-                              const isActive = draft.prioritisationScoringMode === mode;
-                              return (
-                                <button
-                                  key={mode}
-                                  type="button"
-                                  disabled={isDisabled}
-                                  onClick={() => !isDisabled && updateDraft("prioritisationScoringMode", mode)}
-                                  className={`flex items-center justify-center rounded-xl border px-3 py-2 text-xs font-semibold transition-all duration-300 ${
-                                    isDisabled
-                                      ? "border-white/5 bg-white/[0.01] text-slate-600 cursor-not-allowed"
-                                      : isActive
-                                      ? "border-primary/45 bg-primary/10 text-white shadow-[0_0_15px_rgba(99,102,241,0.1)]"
-                                      : "border-white/10 bg-white/[0.02] text-slate-400 hover:bg-white/[0.05] hover:text-slate-300"
-                                  }`}
-                                >
-                                  {mode} {isDisabled && "🔒"}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-                      <div className="mt-3 space-y-2">
-                        <Label
-                          htmlFor={`weight-${assessment.slug}`}
-                          className="text-[10px] uppercase font-bold tracking-wider text-slate-500"
-                        >
-                          Weighting
-                        </Label>
-                        <div className="flex items-center gap-2">
-                          <Input
-                            id={`weight-${assessment.slug}`}
-                            type="number"
-                            min="0"
-                            max="100"
-                            value={draft.assessmentWeights[assessment.slug] ?? 0}
-                            disabled={lockedSlugs.includes(assessment.slug)}
-                            onChange={(event) =>
-                              updateAssessmentWeight(
-                                assessment.slug,
-                                event.target.value
-                              )
-                            }
-                            className="h-9 border-white/10 bg-white/[0.02] text-slate-100 placeholder:text-slate-500 focus:border-primary/50 focus:ring-1 focus:ring-primary/50 transition-colors"
-                          />
-                          <span className="text-xs text-slate-400 font-bold mr-1">%</span>
-                          
-                          {draft.assessmentSlugs.length > 1 && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => toggleLockSlug(assessment.slug)}
-                              className={`h-9 w-9 shrink-0 rounded-lg transition-colors ${
-                                lockedSlugs.includes(assessment.slug)
-                                  ? "bg-muted/40 text-foreground hover:bg-muted/60"
-                                  : "bg-white/[0.02] text-slate-500 hover:bg-white/[0.05] hover:text-slate-400"
-                              }`}
-                              title={lockedSlugs.includes(assessment.slug) ? "Weight locked (Click to unlock)" : "Weight unlocked (Click to lock)"}
-                            >
-                              {lockedSlugs.includes(assessment.slug) ? (
-                                <Lock className="h-3.5 w-3.5" />
-                              ) : (
-                                <Unlock className="h-3.5 w-3.5" />
-                              )}
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ))
+                      </li>
+                    ))}
+                  </ol>
                 )}
+                {selectedAssessments.length > 0 && assessmentWeightTotal !== 100 ? (
+                  <p className="text-xs leading-5 text-destructive">
+                    Weighting must total 100%.
+                  </p>
+                ) : null}
               </div>
-            </div>
 
-            {selectedAssessments.length > 0 && (
-              <div
+              <div className={cn(portalPanelNestedClass, "flex items-center gap-3 p-4")}>
+                <span className={portalIconWrapClass}>
+                  <Timer className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <span>
+                  <span className={cn(portalLabelClass, "block")}>Candidate time</span>
+                  <span className="text-lg font-bold text-foreground">
+                    {formatTotalDuration(totalDurationSeconds)}
+                  </span>
+                </span>
+              </div>
+
+              <PortalRequirementList
+                title={isEditStackMode ? "Before you save" : "Before you create"}
+                requirements={requirements}
+                completeLabel={
+                  isEditStackMode
+                    ? "The stack is ready to save."
+                    : "The campaign is ready to create."
+                }
+              />
+
+              <Button
+                type="button"
+                disabled={!isReady || isSaving}
+                onClick={saveDraft}
                 className={cn(
-                  "rounded-xl border p-3.5",
-                  assessmentWeightTotal === 100 ? portalAlertInfoClass : portalAlertErrorClass
+                  portalPrimaryButtonClass,
+                  "h-11 w-full disabled:cursor-not-allowed disabled:opacity-50"
                 )}
               >
-                <div className="flex items-center justify-between gap-3">
-                  <p className="text-xs font-semibold">
-                    Total weighting
-                  </p>
-                  <p className="text-base font-bold text-foreground">
-                    {assessmentWeightTotal}%
-                  </p>
-                </div>
-                {assessmentWeightTotal !== 100 && (
-                  <p className="mt-2 text-[10px] leading-relaxed opacity-80">
-                    {isEditStackMode
-                      ? "Weights must sum to 100% before saving."
-                      : "Weights must sum to 100% before the campaign can be created."}
-                  </p>
-                )}
-              </div>
-            )}
+                <Save className="mr-2 h-4 w-4" aria-hidden="true" />
+                {isSaving
+                  ? isEditStackMode
+                    ? "Saving…"
+                    : "Creating…"
+                  : isEditStackMode
+                    ? "Save changes"
+                    : "Create campaign"}
+              </Button>
 
-            <div className="rounded-xl border border-primary/20 bg-primary/5 p-3.5">
-              <div className="flex items-center gap-2 text-primary">
-                <ShieldCheck className="h-4 w-4" />
-                <p className="text-xs uppercase font-bold tracking-wider">Estimated time</p>
-              </div>
-              <p className="mt-2 text-2xl font-black text-white">
-                {formatTotalDuration(totalDurationSeconds)}
-              </p>
-            </div>
+              {!isEditStackMode ? (
+                <p className="text-xs leading-5 text-muted-foreground">
+                  You will land on the campaign workspace next, where you can add the first
+                  session.
+                </p>
+              ) : null}
 
-            <Button
-              type="button"
-              disabled={!hasRequiredSetup || isSaving}
-              onClick={saveDraft}
-              className={cn(portalPrimaryButtonClass, "h-10 w-full disabled:cursor-not-allowed disabled:opacity-50")}
-            >
-              <Save className="mr-2 h-4 w-4" />
-              {isSaving
-                ? isEditStackMode
-                  ? "Saving…"
-                  : "Creating…"
-                : isEditStackMode
-                  ? "Save changes"
-                  : "Create campaign"}
-            </Button>
-
-            {savedMessage && (
-              <p className={cn(portalAlertInfoClass, "text-xs leading-normal")}>
-                {savedMessage}
-              </p>
-            )}
-
-            {errorMessage && (
-              <p className={cn(portalAlertErrorClass, "text-xs leading-normal")}>
-                {errorMessage}
-              </p>
-            )}
-
-          </CardContent>
-        </Card>
-      </aside>
+              {errorMessage ? (
+                <p className={cn(portalAlertErrorClass, "text-sm leading-5")} aria-live="polite">
+                  {errorMessage}
+                </p>
+              ) : null}
+            </CardContent>
+          </Card>
+        </section>
+      </div>
     </div>
   );
 }

@@ -9,6 +9,7 @@ node_modules/
 # Build / Dist outputs
 # -------------------------------
 .next/
+.next-*/
 .next_broken_*/
 out/
 build/
@@ -26,8 +27,23 @@ next-env.d.ts
 *.d.ts.map
 
 # -------------------------------
-# Testing
+# Non-Vercel deploy manifests
 # -------------------------------
+Dockerfile
+.dockerignore
+apphosting.yaml
+
+# -------------------------------
+# Testing / CI (not deployed on Vercel)
+# -------------------------------
+.github/
+scripts/
+vitest.config.ts
+**/*.test.ts
+**/*.test.tsx
+**/*.spec.ts
+**/*.spec.tsx
+src/test/
 coverage/
 .nyc_output/
 *.lcov
@@ -37,6 +53,13 @@ junit.xml
 test-results/
 playwright-report/
 .playwright/
+playwright.config.*
+playwright/.cache/
+blob-report/
+# e2e/ stays local-only, except the committed smoke suite (run with npm run test:smoke).
+e2e/*
+!e2e/smoke/
+tests/
 
 # -------------------------------
 # Logs & debug
@@ -213,3 +236,39 @@ storybook-static/
 .local/
 .history/
 public/assessment-content/CTRL_Master_Assessment_Specification_MVP_v2.0.docx
+.vercel
+.env*
+preview.env
+
+# -------------------------------
+# AI agent workspace settings
+# -------------------------------
+.agents/
+.interface-design/
+skills-lock.json
+task.md
+
+# -------------------------------
+# Playwright / local-only e2e (not used by Vercel)
+# -------------------------------
+playwright.config.ts
+playwright-report/
+test-results/
+.playwright/
+
+# -------------------------------
+# Cloudflare (this app deploys on Vercel)
+# -------------------------------
+wrangler.toml
+wrangler.toml.local
+
+# -------------------------------
+# Docs (kept locally; not part of the deployed platform)
+# -------------------------------
+docs/
+
+# -------------------------------
+# Assessment demo data (live item bank, candidate-safe form; never commit)
+# Rebuild: see scripts/build-assessment-demo-fixtures.mts
+# -------------------------------
+.demo-fixtures/

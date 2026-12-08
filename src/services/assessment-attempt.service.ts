@@ -1,4 +1,4 @@
-export type AssessmentAttemptStatus = "in_progress" | "abandoned_locked" | "completed";
+export type AssessmentAttemptStatus = "in_progress" | "interrupted_locked" | "submitted" | "completed" | "voided";
 export type AssessmentRecoveryMode = "resume" | "restart";
 
 export type CandidateAssessmentAttempt = {
@@ -8,6 +8,7 @@ export type CandidateAssessmentAttempt = {
   contentVersion?: string | null;
   attemptStatus?: AssessmentAttemptStatus;
   recoveryMode?: AssessmentRecoveryMode | null;
+  progressData?: Record<string, unknown> | null;
   snapshot?: Record<string, unknown> | null;
   abandonReason?: string | null;
   attemptNumber?: number;
@@ -30,9 +31,21 @@ export type CandidateAssessmentAttempt = {
 };
 
 async function readJson<T>(response: Response): Promise<T> {
-  const body = (await response.json().catch(() => ({}))) as T & { error?: string };
+  const body = (await response.json().catch(() => ({}))) as T & {
+    error?: string | { message?: string };
+    message?: string;
+  };
   if (!response.ok) {
-    throw new Error(body.error || `Request failed (${response.status})`);
+    const nestedError =
+      typeof body.error === "object" && body.error?.message
+        ? body.error.message
+        : null;
+    const message =
+      (typeof body.error === "string" ? body.error : null)
+      ?? nestedError
+      ?? body.message
+      ?? `Request failed (${response.status})`;
+    throw new Error(message);
   }
   return body;
 }
@@ -71,6 +84,55 @@ export class AssessmentAttemptService {
     return body.data;
   }
 
+  static async saveProgress(input: {
+    candidateSessionDocumentId: string;
+    assessmentSlug: string;
+    progressData: Record<string, unknown> | null;
+    contentVersion?: string | null;
+  }): Promise<CandidateAssessmentAttempt> {
+    const body = await readJson<{ data: CandidateAssessmentAttempt }>(
+      await fetch("/api/assessment/attempt/progress", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      })
+    );
+    return body.data;
+  }
+
+  static async resumeProgress<T extends Record<string, unknown>>(
+    candidateSessionDocumentId: string,
+    assessmentSlug: string
+  ): Promise<T | null> {
+    const query = new URLSearchParams({
+      candidateSessionDocumentId,
+      assessmentSlug,
+    });
+    const body = await readJson<{
+      data?: { progressData?: T | null } | null;
+    }>(
+      await fetch(`/api/assessment/attempt/progress?${query.toString()}`, {
+        cache: "no-store",
+      })
+    );
+    return body.data?.progressData ?? null;
+  }
+
+  static async clearProgress(
+    candidateSessionDocumentId: string,
+    assessmentSlug: string
+  ): Promise<void> {
+    const query = new URLSearchParams({
+      candidateSessionDocumentId,
+      assessmentSlug,
+    });
+    await readJson(
+      await fetch(`/api/assessment/attempt/progress?${query.toString()}`, {
+        method: "DELETE",
+      })
+    );
+  }
+
   static async abandon(input: {
     candidateSessionDocumentId: string;
     assessmentSlug: string;
@@ -103,7 +165,7 @@ export class AssessmentAttemptService {
 
   static async listAbandonedForAdmin(limit = 50): Promise<CandidateAssessmentAttempt[]> {
     const query = new URLSearchParams({
-      status: "abandoned_locked",
+      status: "interrupted_locked",
       limit: String(limit),
     });
     const body = await readJson<{ data?: CandidateAssessmentAttempt[] }>(
@@ -119,6 +181,7 @@ export class AssessmentAttemptService {
     assessmentSlug: string;
     action: AssessmentRecoveryMode;
     contentVersion?: string | null;
+    attemptDocumentId?: string | null;
   }): Promise<CandidateAssessmentAttempt> {
     const body = await readJson<{ data: CandidateAssessmentAttempt }>(
       await fetch("/api/admin/assessment-attempts/recover", {
@@ -135,6 +198,7 @@ export class AssessmentAttemptService {
     assessmentSlug: string;
     action: AssessmentRecoveryMode;
     contentVersion?: string | null;
+    attemptDocumentId?: string | null;
   }): Promise<CandidateAssessmentAttempt> {
     const body = await readJson<{ data: CandidateAssessmentAttempt }>(
       await fetch("/api/assessment/attempt/recover", {
@@ -149,7 +213,7 @@ export class AssessmentAttemptService {
   static async listRecoveryAttempts(scope: "admin" | "portal" = "portal"): Promise<CandidateAssessmentAttempt[]> {
     const url =
       scope === "admin"
-        ? "/api/admin/assessment-attempts?status=abandoned_locked&limit=100"
+        ? "/api/admin/assessment-attempts?status=interrupted_locked&limit=100"
         : "/api/assessment/attempt/recovery-list?limit=100";
     const body = await readJson<{ data?: CandidateAssessmentAttempt[] }>(
       await fetch(url, { cache: "no-store" })

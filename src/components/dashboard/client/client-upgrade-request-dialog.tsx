@@ -5,7 +5,6 @@ import {
   BookOpenCheck,
   Loader2,
   Send,
-  TrendingUp,
   Users,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -25,13 +24,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
 import type { ClientInitiatedUpgradeType, ClientUpgradeRequestPayload } from "@/lib/client/entitlements";
-import { DEFAULT_PLATFORM_ASSESSMENTS } from "@/lib/client/entitlements";
 import type { ClientEntitlements } from "@/hooks/use-client-portal";
 
 const REQUEST_COPY: Record<
-  Extract<ClientInitiatedUpgradeType, "seat_increase" | "new_assessment" | "assessment_version">,
+  Extract<ClientInitiatedUpgradeType, "seat_increase" | "new_assessment">,
   { title: string; description: string; icon: typeof Users }
 > = {
   seat_increase: {
@@ -44,23 +41,7 @@ const REQUEST_COPY: Record<
     description: "Request an add-on assessment beyond the core SJA, TA, PJA, and SCA platform.",
     icon: BookOpenCheck,
   },
-  assessment_version: {
-    title: "Upgrade assessment version",
-    description: "Move to a newer content version for an assessment you already use.",
-    icon: TrendingUp,
-  },
 };
-
-function compareVersions(a: string, b: string) {
-  const left = a.split(".").map((part) => Number.parseInt(part, 10) || 0);
-  const right = b.split(".").map((part) => Number.parseInt(part, 10) || 0);
-  const length = Math.max(left.length, right.length, 3);
-  for (let index = 0; index < length; index += 1) {
-    const diff = (left[index] ?? 0) - (right[index] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
-}
 
 export function ClientUpgradeRequestDialog({
   open,
@@ -72,7 +53,7 @@ export function ClientUpgradeRequestDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  requestType: Extract<ClientInitiatedUpgradeType, "seat_increase" | "new_assessment" | "assessment_version">;
+  requestType: Extract<ClientInitiatedUpgradeType, "seat_increase" | "new_assessment">;
   entitlements: ClientEntitlements | null;
   submitting: boolean;
   onSubmit: (payload: ClientUpgradeRequestPayload) => Promise<void>;
@@ -85,87 +66,30 @@ export function ClientUpgradeRequestDialog({
     () => entitlements?.requestableAssessments ?? [],
     [entitlements?.requestableAssessments]
   );
-  const versionUpgradeAssessments = useMemo(() => {
-    const fromEntitlements = entitlements?.versionUpgradeAssessments ?? [];
-    if (fromEntitlements.length > 0) return fromEntitlements;
-    return DEFAULT_PLATFORM_ASSESSMENTS.map((assessment) => ({
-      slug: assessment.key,
-      title: assessment.title,
-      summary: assessment.description,
-      maxVersion: "1.0.0",
-    }));
-  }, [entitlements?.versionUpgradeAssessments]);
-
-  const [assessmentVersions, setAssessmentVersions] = useState<
-    Record<string, Array<{ version: string; title: string; description: string | null }>>
-  >({});
 
   const [requestedSeats, setRequestedSeats] = useState(String((currentSeats ?? 1) + 1));
-  const [seatNotes, setSeatNotes] = useState("");
   const [assessmentSlug, setAssessmentSlug] = useState("");
-  const [customAssessmentName, setCustomAssessmentName] = useState("");
-  const [newAssessmentNotes, setNewAssessmentNotes] = useState("");
-  const [requestedVersion, setRequestedVersion] = useState("");
-  const [versionNotes, setVersionNotes] = useState("");
   const [fieldError, setFieldError] = useState<string | null>(null);
 
-  const usingCustomAssessment = requestableAssessments.length === 0;
-
-  const selectedVersionAssessment = useMemo(
-    () => versionUpgradeAssessments.find((assessment) => assessment.slug === assessmentSlug),
-    [assessmentSlug, versionUpgradeAssessments]
+  const selectedRequestAssessment = useMemo(
+    () => requestableAssessments.find((assessment) => assessment.slug === assessmentSlug) ?? null,
+    [assessmentSlug, requestableAssessments]
   );
-
-  const selectedRequestAssessment = useMemo(() => {
-    if (usingCustomAssessment) return null;
-    return requestableAssessments.find((assessment) => assessment.slug === assessmentSlug) ?? null;
-  }, [assessmentSlug, requestableAssessments, usingCustomAssessment]);
-
-  const currentVersion =
-    (selectedVersionAssessment as { maxVersion?: string } | undefined)?.maxVersion ?? "1.0.0";
-
-  const versionOptions = useMemo(() => {
-    if (!selectedVersionAssessment) return [];
-    const available = assessmentVersions[selectedVersionAssessment.slug] ?? [];
-    const sorted = [...available].sort((a, b) => compareVersions(a.version, b.version));
-    const newer = sorted.filter((option) => compareVersions(option.version, currentVersion) > 0);
-    return newer.length > 0 ? newer : sorted;
-  }, [currentVersion, assessmentVersions, selectedVersionAssessment]);
-
-  useEffect(() => {
-    if (!open || requestType !== "assessment_version") return;
-    void fetch("/api/client/assessment-versions", { cache: "no-store" })
-      .then((response) => response.json())
-      .then((body) => setAssessmentVersions(body.data ?? {}))
-      .catch(() => setAssessmentVersions({}));
-  }, [open, requestType]);
 
   useEffect(() => {
     if (!open) return;
     setRequestedSeats(String(Math.max((currentSeats ?? 1) + 1, 2)));
-    setSeatNotes("");
-    setCustomAssessmentName("");
-    setNewAssessmentNotes("");
-    setVersionNotes("");
     setFieldError(null);
 
     if (requestType === "new_assessment") {
       setAssessmentSlug(requestableAssessments[0]?.slug ?? "");
-    } else if (requestType === "assessment_version") {
-      setAssessmentSlug(versionUpgradeAssessments[0]?.slug ?? "");
     }
   }, [
     open,
     currentSeats,
     requestType,
     requestableAssessments,
-    versionUpgradeAssessments,
   ]);
-
-  useEffect(() => {
-    const next = versionOptions.find((option) => compareVersions(option.version, currentVersion) > 0);
-    setRequestedVersion(next?.version ?? versionOptions.at(-1)?.version ?? currentVersion);
-  }, [assessmentSlug, currentVersion, versionOptions]);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -186,57 +110,22 @@ export function ClientUpgradeRequestDialog({
           type: "seat_increase",
           currentSeats,
           requestedSeats: seats,
-          notes: seatNotes.trim() || undefined,
         });
       }
 
       if (requestType === "new_assessment") {
-        if (newAssessmentNotes.trim().length < 20) {
-          setFieldError("Explain why you need this assessment (at least 20 characters).");
+        if (requestableAssessments.length === 0) {
+          setFieldError("No add-on assessments are available to request.");
           return;
         }
-
-        if (usingCustomAssessment) {
-          if (customAssessmentName.trim().length < 3) {
-            setFieldError("Enter the assessment name you want to add.");
-            return;
-          }
-          await onSubmit({
-            type: "new_assessment",
-            assessmentSlug: "custom-request",
-            assessmentLabel: customAssessmentName.trim(),
-            notes: newAssessmentNotes.trim(),
-          });
-        } else {
-          if (!selectedRequestAssessment) {
-            setFieldError("Choose an assessment to request.");
-            return;
-          }
-          await onSubmit({
-            type: "new_assessment",
-            assessmentSlug: selectedRequestAssessment.slug,
-            assessmentLabel: selectedRequestAssessment.title,
-            notes: newAssessmentNotes.trim(),
-          });
-        }
-      }
-
-      if (requestType === "assessment_version") {
-        if (!selectedVersionAssessment) {
-          setFieldError("Choose an assessment to upgrade.");
-          return;
-        }
-        if (!requestedVersion || requestedVersion === currentVersion) {
-          setFieldError("Choose a version higher than your current access.");
+        if (!selectedRequestAssessment) {
+          setFieldError("Choose an assessment to request.");
           return;
         }
         await onSubmit({
-          type: "assessment_version",
-          assessmentSlug: selectedVersionAssessment.slug,
-          assessmentLabel: selectedVersionAssessment.title,
-          currentVersion,
-          requestedVersion,
-          notes: versionNotes.trim() || undefined,
+          type: "new_assessment",
+          assessmentSlug: selectedRequestAssessment.slug,
+          assessmentLabel: selectedRequestAssessment.title,
         });
       }
 
@@ -248,7 +137,7 @@ export function ClientUpgradeRequestDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg rounded-[1.25rem] border border-border dark:border-white/10 dark:bg-[#0a0f1d]">
+      <DialogContent className="max-w-lg rounded-[1.25rem] border border-border bg-background">
         <DialogHeader>
           <div className="flex items-start gap-3">
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-primary/20 bg-primary/10 text-primary">
@@ -266,7 +155,7 @@ export function ClientUpgradeRequestDialog({
         <form onSubmit={(event) => void handleSubmit(event)} className="space-y-5 pt-2">
           {requestType === "seat_increase" && (
             <>
-              <div className="rounded-xl border border-border/60 bg-muted/20 px-4 py-3 text-sm dark:border-white/5">
+              <div className="rounded-xl border border-border/60 bg-muted/20 px-4 py-3 text-sm">
                 <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                   Current allocation
                 </p>
@@ -285,133 +174,47 @@ export function ClientUpgradeRequestDialog({
                   className="rounded-xl"
                 />
               </div>
-              <div className="space-y-2">
-                <Label htmlFor="seat-notes">Additional context (optional)</Label>
-                <Textarea
-                  id="seat-notes"
-                  value={seatNotes}
-                  onChange={(event) => setSeatNotes(event.target.value)}
-                  placeholder="Timeline, rollout plans, or commercial context"
-                  rows={3}
-                  className="resize-none rounded-xl"
-                />
-              </div>
             </>
           )}
 
-          {requestType === "new_assessment" && (
+          {requestType === "new_assessment" && requestableAssessments.length > 0 && (
             <>
-              <div className="rounded-xl border border-border/60 bg-muted/20 px-4 py-3 text-sm dark:border-white/5">
+              <div className="rounded-xl border border-border/60 bg-muted/20 px-4 py-3 text-sm">
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   SJA, TA, PJA, and SCA are already included on every client platform. This request
                   is for add-on assessments only.
                 </p>
               </div>
 
-              {usingCustomAssessment ? (
-                <div className="space-y-2">
-                  <Label htmlFor="custom-assessment-name">Assessment to add</Label>
-                  <Input
-                    id="custom-assessment-name"
-                    value={customAssessmentName}
-                    onChange={(event) => setCustomAssessmentName(event.target.value)}
-                    placeholder="Name of the assessment you want to add"
-                    className="rounded-xl"
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    No add-on assessments are listed in the catalogue yet. Describe the assessment
-                    you need and our team will confirm availability.
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <Label>Add-on assessment</Label>
-                  <Select value={assessmentSlug} onValueChange={setAssessmentSlug}>
-                    <SelectTrigger className="rounded-xl">
-                      <SelectValue placeholder="Select assessment" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {requestableAssessments.map((assessment) => (
-                        <SelectItem key={assessment.slug} value={assessment.slug}>
-                          {assessment.title}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {selectedRequestAssessment?.summary ? (
-                    <p className="text-xs leading-relaxed text-muted-foreground">
-                      {selectedRequestAssessment.summary}
-                    </p>
-                  ) : null}
-                </div>
-              )}
-
               <div className="space-y-2">
-                <Label htmlFor="new-assessment-notes">Why do you need this assessment?</Label>
-                <Textarea
-                  id="new-assessment-notes"
-                  value={newAssessmentNotes}
-                  onChange={(event) => setNewAssessmentNotes(event.target.value)}
-                  placeholder="Describe the role, campaign, or business need (min. 20 characters)"
-                  rows={4}
-                  className="resize-none rounded-xl"
-                />
-              </div>
-            </>
-          )}
-
-          {requestType === "assessment_version" && (
-            <>
-              <div className="space-y-2">
-                <Label>Assessment</Label>
+                <Label>Add-on assessment</Label>
                 <Select value={assessmentSlug} onValueChange={setAssessmentSlug}>
                   <SelectTrigger className="rounded-xl">
                     <SelectValue placeholder="Select assessment" />
                   </SelectTrigger>
                   <SelectContent>
-                    {versionUpgradeAssessments.map((assessment) => (
+                    {requestableAssessments.map((assessment) => (
                       <SelectItem key={assessment.slug} value={assessment.slug}>
                         {assessment.title}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
-              </div>
-              <div className="rounded-xl border border-border/60 bg-muted/20 px-4 py-3 text-sm dark:border-white/5">
-                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  Current max version
-                </p>
-                <p className="mt-1 font-semibold text-foreground">v{currentVersion}</p>
-              </div>
-              <div className="space-y-2">
-                <Label>Requested max version</Label>
-                <Select value={requestedVersion} onValueChange={setRequestedVersion}>
-                  <SelectTrigger className="rounded-xl">
-                    <SelectValue placeholder="Select version" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {versionOptions.map((option) => (
-                      <SelectItem key={option.version} value={option.version}>
-                        Up to v{option.version}
-                        {option.title ? ` · ${option.title}` : ""}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="version-notes">Additional context (optional)</Label>
-                <Textarea
-                  id="version-notes"
-                  value={versionNotes}
-                  onChange={(event) => setVersionNotes(event.target.value)}
-                  placeholder="Campaign timing or rollout notes"
-                  rows={3}
-                  className="resize-none rounded-xl"
-                />
+                {selectedRequestAssessment?.summary ? (
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {selectedRequestAssessment.summary}
+                  </p>
+                ) : null}
               </div>
             </>
           )}
+
+          {requestType === "new_assessment" && requestableAssessments.length === 0 ? (
+            <p className="rounded-xl border border-border/60 bg-muted/20 px-4 py-3 text-sm text-muted-foreground">
+              All available add-on assessments are already on your account, or none are listed in
+              the catalogue yet.
+            </p>
+          ) : null}
 
           {fieldError ? (
             <p className="rounded-xl border border-destructive/20 bg-destructive/10 px-3 py-2 text-sm text-destructive">
@@ -419,7 +222,14 @@ export function ClientUpgradeRequestDialog({
             </p>
           ) : null}
 
-          <Button type="submit" disabled={submitting} className="h-11 w-full rounded-xl font-semibold">
+          <Button
+            type="submit"
+            disabled={
+              submitting ||
+              (requestType === "new_assessment" && requestableAssessments.length === 0)
+            }
+            className="h-11 w-full rounded-xl font-semibold"
+          >
             {submitting ? (
               <>
                 <Loader2 className="mr-2 h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />

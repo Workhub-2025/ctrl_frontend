@@ -49,6 +49,7 @@ const CATEGORIES = [
   { value: "feature_request", label: "Feature Request" },
   { value: "access_issue", label: "Access Issue" },
   { value: "assessment_issue", label: "Assessment Issue" },
+  { value: "reasonable_adjustment", label: "Reasonable Adjustment" },
   { value: "general", label: "General" },
 ];
 
@@ -172,10 +173,6 @@ export function CreateTicketDialog({
       </DialogTrigger>
 
       <DialogContent className="overflow-hidden sm:max-w-[520px]">
-        <div
-          className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-primary/60 to-transparent"
-          aria-hidden="true"
-        />
         <DialogHeader className="pr-10">
           <div className="flex items-start gap-3">
             <span
@@ -230,7 +227,7 @@ export function CreateTicketDialog({
                 Category <span className="text-destructive">*</span>
               </label>
               <Select value={category} onValueChange={setCategory}>
-                <SelectTrigger className="h-10 rounded-lg border-border bg-background focus:ring-primary dark:border-white/10 dark:bg-white/[0.02]">
+                <SelectTrigger className="h-10 rounded-lg border-border bg-background focus:ring-primary">
                   <SelectValue placeholder="Select a category" />
                 </SelectTrigger>
                 <SelectContent>
@@ -262,7 +259,7 @@ export function CreateTicketDialog({
                 onChange={(e) => setSubject(e.target.value)}
                 placeholder="Brief summary of the issue"
                 maxLength={200}
-                className="h-10 rounded-lg border-border bg-background focus-visible:ring-primary dark:border-white/10 dark:bg-white/[0.02]"
+                className="h-10 rounded-lg border-border bg-background focus-visible:ring-primary"
               />
               <div className="flex items-center justify-between gap-3">
                 {fieldErrors.subject ? (
@@ -288,11 +285,12 @@ export function CreateTicketDialog({
               </label>
               <Textarea
                 id="ticket-description"
+                maxLength={5000}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Please describe the issue in detail (min. 20 characters)"
                 rows={5}
-                className="resize-none rounded-lg border-border bg-background focus-visible:ring-primary dark:border-white/10 dark:bg-white/[0.02]"
+                className="resize-none rounded-lg border-border bg-background focus-visible:ring-primary"
               />
               <div className="flex items-center justify-between gap-3">
                 {fieldErrors.description ? (
@@ -309,7 +307,7 @@ export function CreateTicketDialog({
                       : "text-muted-foreground"
                   }`}
                 >
-                  {description.length} characters
+                  {description.length}/5000 characters
                   {description.length > 0 && description.length < 20
                     ? ` (${20 - description.length} more needed)`
                     : ""}
@@ -323,7 +321,7 @@ export function CreateTicketDialog({
                 Priority
               </label>
               <Select value={priority} onValueChange={setPriority}>
-                <SelectTrigger className="h-10 rounded-lg border-border bg-background focus:ring-primary dark:border-white/10 dark:bg-white/[0.02]">
+                <SelectTrigger className="h-10 rounded-lg border-border bg-background focus:ring-primary">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -344,7 +342,7 @@ export function CreateTicketDialog({
               <div className="flex flex-wrap gap-2">
                 <Badge
                   variant="outline"
-                  className="pointer-events-none max-w-full truncate rounded-lg border-border bg-muted/50 px-3 py-1.5 font-mono text-xs text-muted-foreground dark:border-white/10 dark:bg-white/5"
+                  className="pointer-events-none max-w-full truncate rounded-lg border-border bg-muted/50 px-3 py-1.5 font-mono text-xs text-muted-foreground"
                 >
                   {pageContext || "/"}
                 </Badge>
@@ -375,7 +373,7 @@ export function CreateTicketDialog({
                 !subject.trim() ||
                 description.trim().length < 20
               }
-              className="h-11 w-full gap-2 rounded-lg font-semibold shadow-md transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary motion-safe:hover:scale-[1.01]"
+              className="h-11 w-full gap-2 rounded-md font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             >
               {isSubmitting ? (
                 <>

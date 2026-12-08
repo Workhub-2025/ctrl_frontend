@@ -204,10 +204,6 @@ export function TicketDetailDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="overflow-hidden sm:max-w-[540px] max-h-[85vh] flex flex-col">
-        <div
-          className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-primary/60 to-transparent"
-          aria-hidden="true"
-        />
         <DialogHeader className="pr-10 shrink-0">
           <div className="flex items-start gap-3">
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-primary/20 bg-primary/10 text-primary">
@@ -260,7 +256,7 @@ export function TicketDetailDialog({
             ) : null}
           </div>
 
-          <div className="rounded-xl border border-border/60 bg-muted/15 p-4 dark:border-white/5">
+          <div className="rounded-xl border border-border/60 bg-muted/15 p-4">
             <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">
               Original message
             </p>
@@ -284,7 +280,7 @@ export function TicketDetailDialog({
                 {messages.map((message) => (
                   <li
                     key={message.documentId || message.id}
-                    className="rounded-xl border border-border/60 bg-muted/10 p-3 dark:border-white/5"
+                    className="rounded-xl border border-border/60 bg-muted/10 p-3"
                   >
                     <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                       <span className="font-semibold text-foreground">

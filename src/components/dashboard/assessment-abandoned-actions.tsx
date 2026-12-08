@@ -1,17 +1,15 @@
 "use client";
 
-import { useState } from "react";
-import { Headset, RotateCcw } from "lucide-react";
+import { Headset, RefreshCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CreateTicketDialog } from "@/components/dashboard/create-ticket-dialog";
-import { AssessmentRecoveryDialog } from "@/components/assessment/shared";
 import { normalizeSlug } from "@/lib/assessment-slug";
 import {
   buildAssessmentRecoveryTicket,
   formatAbandonSnapshotSummary,
 } from "@/lib/assessment-abandon-summary";
 import {
-  AssessmentAttemptService,
+  type AssessmentRecoveryMode,
   type CandidateAssessmentAttempt,
 } from "@/services/assessment-attempt.service";
 
@@ -26,8 +24,18 @@ type AssessmentAbandonedActionsProps = {
   contentVersion?: string | null;
   abandonReason?: string | null;
   abandonedAt?: string | null;
+  attemptDocumentId?: string | null;
+  attemptStatus?: CandidateAssessmentAttempt["attemptStatus"];
   compact?: boolean;
   onRecovered?: () => void;
+  recoverFn?: (input: {
+    candidateSessionDocumentId: string;
+    assessmentSlug: string;
+    action: AssessmentRecoveryMode;
+    contentVersion?: string | null;
+    attemptDocumentId?: string | null;
+  }) => Promise<CandidateAssessmentAttempt>;
+  versionsUrl?: string;
 };
 
 export function AssessmentAbandonedActions({
@@ -41,20 +49,14 @@ export function AssessmentAbandonedActions({
   contentVersion,
   abandonReason,
   abandonedAt,
+  attemptDocumentId,
+  attemptStatus,
   compact = false,
   onRecovered,
+  recoverFn: _recoverFn,
+  versionsUrl: _versionsUrl,
 }: AssessmentAbandonedActionsProps) {
-  const [recoverOpen, setRecoverOpen] = useState(false);
-
-  const attempt: CandidateAssessmentAttempt = {
-    candidateSessionDocumentId,
-    assessmentSlug,
-    contentVersion,
-    snapshot,
-    abandonReason,
-    abandonedAt,
-    candidateSession: { campaign: { name: campaignName ?? undefined } },
-  };
+  const canRecover = attemptStatus === "interrupted_locked" || !attemptStatus;
 
   const ticket = buildAssessmentRecoveryTicket({
     candidateName,
@@ -72,15 +74,16 @@ export function AssessmentAbandonedActions({
   const summary = formatAbandonSnapshotSummary(assessmentSlug, snapshot, contentVersion);
 
   return (
-    <div className={compact ? "space-y-2" : "mt-3 space-y-3 rounded-xl border border-orange-500/20 bg-orange-500/5 p-3"}>
+    <div className={compact ? "space-y-2" : "mt-3 space-y-3 rounded-xl border border-warning/20 bg-warning/5 p-3"}>
       {!compact ? (
-        <p className="text-xs text-orange-200/80">{summary}</p>
+        <p className="text-xs text-warning/80">{summary}</p>
       ) : null}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="secondary" onClick={() => setRecoverOpen(true)}>
-          <RotateCcw className="mr-2 h-3.5 w-3.5" />
-          Recover
-        </Button>
+        {canRecover ? (
+          <span className="inline-flex min-h-9 items-center gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 text-xs font-semibold text-foreground">
+            <RefreshCcw className="h-3.5 w-3.5" aria-hidden="true" /> Candidate can restart with fresh incidents
+          </span>
+        ) : null}
         <CreateTicketDialog
           triggerLabel="Escalate to support"
           defaultSubject={ticket.subject}
@@ -94,15 +97,6 @@ export function AssessmentAbandonedActions({
           </Button>
         </CreateTicketDialog>
       </div>
-
-      <AssessmentRecoveryDialog
-        attempt={attempt}
-        open={recoverOpen}
-        onOpenChange={setRecoverOpen}
-        onRecovered={onRecovered}
-        recoverFn={AssessmentAttemptService.recover.bind(AssessmentAttemptService)}
-        versionsUrl="/api/assessment/versions"
-      />
     </div>
   );
 }

@@ -1,8 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { Loader2, Mail, Send } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Loader2, Mail, Send, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -17,11 +18,12 @@ import { toast } from "@/hooks/use-toast";
 import { useAdminResource } from "@/lib/admin-resource-cache";
 import {
   ADMIN_BROADCAST_AUDIENCE_OPTIONS,
+  ADMIN_BROADCAST_CONTRACT_TIER_OPTIONS,
   ADMIN_BROADCAST_PREFILLS,
   ADMIN_BROADCAST_TEMPLATE_OPTIONS,
   resolveBroadcastRequestBody,
-  type AdminBroadcastAudience,
-  type AdminBroadcastRole,
+  type AdminBroadcastAudienceMode,
+  type AdminBroadcastContractTier,
   type AdminBroadcastTemplateKey,
 } from "@/lib/admin-comms-templates";
 import {
@@ -37,13 +39,6 @@ type AdminClientOption = {
   id: string;
   name: string;
 };
-
-const ROLE_OPTIONS: Array<{ value: AdminBroadcastRole; label: string }> = [
-  { value: "client", label: "Client contact" },
-  { value: "hiring_manager", label: "Hiring manager" },
-  { value: "admin", label: "CTRL admin" },
-  { value: "candidate", label: "Candidate" },
-];
 
 function escapeHtml(value: string) {
   return value
@@ -68,8 +63,12 @@ function previewBodyHtml(body: string) {
 }
 
 export default function AdminCommsPage() {
-  const [audienceMode, setAudienceMode] = useState<AdminBroadcastAudience | "staff">("staff");
-  const [role, setRole] = useState<AdminBroadcastRole>("client");
+  const [audienceMode, setAudienceMode] = useState<AdminBroadcastAudienceMode>("staff");
+  const [contractTiers, setContractTiers] = useState<AdminBroadcastContractTier[]>([
+    "essential",
+    "professional",
+    "founder",
+  ]);
   const [clientDocumentId, setClientDocumentId] = useState("");
   const [email, setEmail] = useState("");
   const [templateKey, setTemplateKey] = useState<AdminBroadcastTemplateKey>("maintenance");
@@ -77,6 +76,23 @@ export default function AdminCommsPage() {
   const [body, setBody] = useState(ADMIN_BROADCAST_PREFILLS.maintenance.body);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [recipientCount, setRecipientCount] = useState<number | null>(null);
+  const [exceedsBatchLimit, setExceedsBatchLimit] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [audienceCounts, setAudienceCounts] = useState<
+    Partial<Record<AdminBroadcastAudienceMode, number>>
+  >({});
+  const [tierCounts, setTierCounts] = useState<
+    Partial<Record<AdminBroadcastContractTier, number>>
+  >({});
+  const [personalizedPreview, setPersonalizedPreview] = useState(false);
+  const [samplePreview, setSamplePreview] = useState<{
+    clientName: string;
+    endDate: string;
+    renewalPrice: string;
+    recipientEmail: string;
+  } | null>(null);
 
   const { data: clients } = useAdminResource<AdminClientOption[]>(
     "admin:clients:list",
@@ -84,10 +100,171 @@ export default function AdminCommsPage() {
     []
   );
 
+  useEffect(() => {
+    let cancelled = false;
+
+    const countFor = async (
+      payload: ReturnType<typeof resolveBroadcastRequestBody>,
+    ): Promise<number | null> => {
+      const response = await fetch("/api/admin/comms/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) return null;
+      return typeof result.data?.recipientCount === "number"
+        ? result.data.recipientCount
+        : 0;
+    };
+
+    const loadOptionCounts = async () => {
+      const modes: AdminBroadcastAudienceMode[] = [
+        "staff",
+        "all",
+        "candidate",
+        "hiring_manager",
+        "clients",
+      ];
+      const next: Partial<Record<AdminBroadcastAudienceMode, number>> = {};
+      await Promise.all(
+        modes.map(async (mode) => {
+          const count = await countFor(
+            resolveBroadcastRequestBody({
+              audienceMode: mode,
+              role: "client",
+              clientDocumentId: "",
+              email: "",
+              subject: "count",
+              body: "count",
+              templateKey: "custom",
+              contractTiers: ["essential", "professional", "founder"],
+            }),
+          );
+          if (count !== null) next[mode] = count;
+        }),
+      );
+
+      const nextTiers: Partial<Record<AdminBroadcastContractTier, number>> = {};
+      await Promise.all(
+        ADMIN_BROADCAST_CONTRACT_TIER_OPTIONS.map(async (option) => {
+          const count = await countFor(
+            resolveBroadcastRequestBody({
+              audienceMode: "clients",
+              role: "client",
+              clientDocumentId: "",
+              email: "",
+              subject: "count",
+              body: "count",
+              templateKey: "custom",
+              contractTiers: [option.value],
+            }),
+          );
+          if (count !== null) nextTiers[option.value] = count;
+        }),
+      );
+
+      if (!cancelled) {
+        setAudienceCounts(next);
+        setTierCounts(nextTiers);
+      }
+    };
+
+    void loadOptionCounts();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const audienceHint = useMemo(
     () => ADMIN_BROADCAST_AUDIENCE_OPTIONS.find((option) => option.value === audienceMode)?.description ?? "",
     [audienceMode]
   );
+
+  const previewPayload = useMemo(
+    () =>
+      resolveBroadcastRequestBody({
+        audienceMode,
+        role: "client",
+        clientDocumentId,
+        email,
+        subject,
+        body,
+        templateKey,
+        contractTiers,
+      }),
+    [audienceMode, clientDocumentId, contractTiers, email, subject, body, templateKey]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setPreviewLoading(true);
+      setPreviewError(null);
+
+      try {
+        if (previewPayload.audience === "client" && !previewPayload.clientDocumentId) {
+          if (!cancelled) {
+            setRecipientCount(null);
+            setExceedsBatchLimit(false);
+            setPreviewError("Select a client organisation to preview recipients.");
+          }
+          return;
+        }
+        if (previewPayload.audience === "user" && !previewPayload.email) {
+          if (!cancelled) {
+            setRecipientCount(null);
+            setExceedsBatchLimit(false);
+            setPreviewError("Enter an email address to preview recipients.");
+          }
+          return;
+        }
+        if (previewPayload.audience === "clients" && !previewPayload.contractTiers?.length) {
+          if (!cancelled) {
+            setRecipientCount(null);
+            setExceedsBatchLimit(false);
+            setPreviewError("Select at least one contract tier.");
+          }
+          return;
+        }
+
+        const response = await fetch("/api/admin/comms/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(previewPayload),
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          throw new Error(result.error ?? "Recipient preview could not be resolved");
+        }
+
+        if (!cancelled) {
+          setRecipientCount(result.data?.recipientCount ?? 0);
+          setExceedsBatchLimit(Boolean(result.data?.exceedsBatchLimit));
+          setPersonalizedPreview(Boolean(result.data?.personalized));
+          setSamplePreview(result.data?.samplePreview ?? null);
+          setPreviewError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setRecipientCount(null);
+          setExceedsBatchLimit(false);
+          setPersonalizedPreview(false);
+          setSamplePreview(null);
+          setPreviewError(err instanceof Error ? err.message : "Recipient preview could not be resolved");
+        }
+      } finally {
+        if (!cancelled) {
+          setPreviewLoading(false);
+        }
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [previewPayload]);
 
   const applyTemplate = (nextKey: AdminBroadcastTemplateKey) => {
     setTemplateKey(nextKey);
@@ -98,6 +275,15 @@ export default function AdminCommsPage() {
     }
   };
 
+  const toggleContractTier = (tier: AdminBroadcastContractTier, checked: boolean) => {
+    setContractTiers((current) => {
+      if (checked) {
+        return current.includes(tier) ? current : [...current, tier];
+      }
+      return current.filter((value) => value !== tier);
+    });
+  };
+
   const handleSend = async () => {
     setSending(true);
     setError(null);
@@ -105,12 +291,13 @@ export default function AdminCommsPage() {
     try {
       const payload = resolveBroadcastRequestBody({
         audienceMode,
-        role,
+        role: "client",
         clientDocumentId,
         email,
         subject,
         body,
         templateKey,
+        contractTiers,
       });
 
       if (payload.audience === "client" && !payload.clientDocumentId) {
@@ -119,11 +306,17 @@ export default function AdminCommsPage() {
       if (payload.audience === "user" && !payload.email) {
         throw new Error("Enter an email address");
       }
+      if (payload.audience === "clients" && !payload.contractTiers?.length) {
+        throw new Error("Select at least one contract tier");
+      }
       if (!payload.subject.trim() && templateKey === "custom") {
         throw new Error("Subject is required");
       }
       if (!payload.body.trim() && templateKey === "custom") {
         throw new Error("Body is required");
+      }
+      if (exceedsBatchLimit) {
+        throw new Error("Recipient count exceeds the batch limit. Narrow your audience and try again.");
       }
 
       const response = await fetch("/api/admin/comms/send", {
@@ -157,7 +350,7 @@ export default function AdminCommsPage() {
     <div className="space-y-6">
       <AdminPageHeader
         title="Operational email"
-        description="Send platform announcements to selected users. Staff roles are selected by default — candidates are excluded unless you choose them explicitly."
+        description="Send platform announcements to selected users. The account sending is never included in list audiences. Use Single email to message a specific address."
         action={
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Mail className="h-4 w-4" />
@@ -177,37 +370,61 @@ export default function AdminCommsPage() {
               <Label className={portalLabelClass}>Audience</Label>
               <Select
                 value={audienceMode}
-                onValueChange={(value) => setAudienceMode(value as AdminBroadcastAudience | "staff")}
+                onValueChange={(value) => setAudienceMode(value as AdminBroadcastAudienceMode)}
               >
                 <SelectTrigger className={portalInputClass}>
                   <SelectValue placeholder="Select audience" />
                 </SelectTrigger>
                 <SelectContent>
-                  {ADMIN_BROADCAST_AUDIENCE_OPTIONS.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
+                  {ADMIN_BROADCAST_AUDIENCE_OPTIONS.map((option) => {
+                    const count = audienceCounts[option.value];
+                    return (
+                      <SelectItem key={option.value} value={option.value}>
+                        <span className="flex w-full items-center justify-between gap-6">
+                          <span>{option.label}</span>
+                          {typeof count === "number" ? (
+                            <span className="tabular-nums text-muted-foreground">
+                              {count}
+                            </span>
+                          ) : null}
+                        </span>
+                      </SelectItem>
+                    );
+                  })}
                 </SelectContent>
               </Select>
               {audienceHint ? <p className="text-xs text-muted-foreground">{audienceHint}</p> : null}
             </div>
 
-            {audienceMode === "role" ? (
+            {audienceMode === "clients" ? (
               <div className="grid gap-2">
-                <Label className={portalLabelClass}>Role</Label>
-                <Select value={role} onValueChange={(value) => setRole(value as AdminBroadcastRole)}>
-                  <SelectTrigger className={portalInputClass}>
-                    <SelectValue placeholder="Select role" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {ROLE_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
+                <Label className={portalLabelClass}>Contract tiers</Label>
+                <div className="grid gap-2 rounded-lg border border-border/60 bg-muted/20 p-3">
+                  {ADMIN_BROADCAST_CONTRACT_TIER_OPTIONS.map((option) => (
+                    <label
+                      key={option.value}
+                      className="flex cursor-pointer items-center gap-3 text-sm text-foreground"
+                    >
+                      <Checkbox
+                        checked={contractTiers.includes(option.value)}
+                        onCheckedChange={(checked) =>
+                          toggleContractTier(option.value, checked === true)
+                        }
+                      />
+                      <span>
                         {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                        {typeof tierCounts[option.value] === "number" ? (
+                          <span className="ml-2 tabular-nums text-muted-foreground">
+                            {tierCounts[option.value]}
+                          </span>
+                        ) : null}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Targets client contact users on current contracts in the selected tiers (includes unpaid drafts).
+                </p>
               </div>
             ) : null}
 
@@ -237,6 +454,8 @@ export default function AdminCommsPage() {
                 <Input
                   id="comms-email"
                   type="email"
+                  autoComplete="email"
+                  maxLength={254}
                   className={portalInputClass}
                   value={email}
                   onChange={(event) => setEmail(event.target.value)}
@@ -244,6 +463,30 @@ export default function AdminCommsPage() {
                 />
               </div>
             ) : null}
+
+            <div className="rounded-lg border border-border/60 bg-muted/10 px-3 py-2.5">
+              <div className="flex items-center gap-2 text-sm text-foreground">
+                <Users className="h-4 w-4 text-muted-foreground" />
+                {previewLoading ? (
+                  <span className="text-muted-foreground">Counting recipients…</span>
+                ) : recipientCount !== null ? (
+                  <span>
+                    <span className="font-semibold">{recipientCount}</span> recipient
+                    {recipientCount === 1 ? "" : "s"} will receive this email
+                    {personalizedPreview ? " (each with a personalized end date and renewal price)" : ""}
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground">Recipient count unavailable</span>
+                )}
+              </div>
+              {previewError ? (
+                <p className="mt-1 text-xs text-destructive">{previewError}</p>
+              ) : exceedsBatchLimit ? (
+                <p className="mt-1 text-xs text-destructive">
+                  Recipient count exceeds the 500-recipient batch limit. Narrow your audience.
+                </p>
+              ) : null}
+            </div>
 
             <div className="grid gap-2">
               <Label className={portalLabelClass}>Template</Label>
@@ -259,6 +502,12 @@ export default function AdminCommsPage() {
                   ))}
                 </SelectContent>
               </Select>
+              {templateKey === "renewal-price-increase" ? (
+                <p className="text-xs text-muted-foreground">
+                  Keep {"{endDate}"} and {"{renewalPrice}"} placeholders in the template — each recipient
+                  receives their active contract end date and current catalogue renewal price for their tier.
+                </p>
+              ) : null}
             </div>
 
             <div className="grid gap-2">
@@ -267,6 +516,7 @@ export default function AdminCommsPage() {
               </Label>
               <Input
                 id="comms-subject"
+                maxLength={200}
                 className={portalInputClass}
                 value={subject}
                 onChange={(event) => setSubject(event.target.value)}
@@ -280,6 +530,7 @@ export default function AdminCommsPage() {
               </Label>
               <Textarea
                 id="comms-body"
+                maxLength={10000}
                 className={cn(portalInputClass, "min-h-[220px]")}
                 value={body}
                 onChange={(event) => setBody(event.target.value)}
@@ -288,7 +539,16 @@ export default function AdminCommsPage() {
             </div>
 
             <div className="flex justify-end">
-              <Button onClick={() => void handleSend()} disabled={sending}>
+              <Button
+                onClick={() => void handleSend()}
+                disabled={
+                  sending ||
+                  previewLoading ||
+                  exceedsBatchLimit ||
+                  recipientCount === null ||
+                  recipientCount === 0
+                }
+              >
                 {sending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}
                 Send broadcast
               </Button>
@@ -298,6 +558,15 @@ export default function AdminCommsPage() {
 
         <AdminPanel>
           <AdminSectionHeader title="Preview" description="Approximate rendering of the message body." />
+          {samplePreview ? (
+            <div className="mb-4 rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs text-muted-foreground">
+              <p className="mb-1 font-medium text-foreground">Sample recipient merge</p>
+              <p>{samplePreview.clientName} · {samplePreview.recipientEmail}</p>
+              <p>
+                {"{endDate}"} → {samplePreview.endDate} · {"{renewalPrice}"} → {samplePreview.renewalPrice}
+              </p>
+            </div>
+          ) : null}
           <div className="rounded-lg border bg-muted/20 p-4">
             <p className="mb-3 text-sm font-semibold text-foreground">
               {subject.trim() || "Subject preview"}

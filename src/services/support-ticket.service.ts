@@ -5,6 +5,11 @@ async function readJson<T>(response: Response): Promise<T> {
   return (await response.json().catch(() => ({}))) as T;
 }
 
+function supportApiPath(path: string): string {
+  const normalized = path.replace(/^\/+/, "");
+  return `/api/${normalized}`;
+}
+
 export type SupportTicketStatus =
   | "open"
   | "in_progress"
@@ -56,6 +61,9 @@ export type SupportTicket = {
     firstName?: string;
     lastName?: string;
   } | null;
+  escalatedTo?: "ops" | "billing" | null;
+  escalatedAt?: string | null;
+  escalationNote?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -103,7 +111,7 @@ export class SupportTicketService {
     priority: string;
     metadata?: Record<string, unknown>;
   }): Promise<SupportTicket> {
-    const response = await fetchClient("/support-tickets", {
+    const response = await fetchClient(supportApiPath("support-tickets"), {
       method: "POST",
       body: JSON.stringify(data),
     });
@@ -134,7 +142,7 @@ export class SupportTicketService {
       this.lastMyTicketsForceAt = Date.now();
     }
 
-    this.myTicketsInFlight = fetchClient("/support-tickets/mine", {
+    this.myTicketsInFlight = fetchClient(supportApiPath("support-tickets/mine"), {
       cache: "no-store",
     })
       .then(async (response) => {
@@ -169,15 +177,17 @@ export class SupportTicketService {
     category?: string;
     priority?: string;
     search?: string;
+    escalatedTo?: "billing" | "ops";
   }): Promise<SupportTicket[]> {
     const params = new URLSearchParams();
     if (filters?.status) params.set("status", filters.status);
     if (filters?.category) params.set("category", filters.category);
     if (filters?.priority) params.set("priority", filters.priority);
     if (filters?.search) params.set("search", filters.search);
+    if (filters?.escalatedTo) params.set("escalatedTo", filters.escalatedTo);
 
     const qs = params.toString();
-    const url = `/support-tickets${qs ? `?${qs}` : ""}`;
+    const url = supportApiPath(`support-tickets${qs ? `?${qs}` : ""}`);
 
     const response = await fetchClient(url, { cache: "no-store" });
     const body = await readJson<{ data: SupportTicket[] }>(response);
@@ -185,7 +195,7 @@ export class SupportTicketService {
   }
 
   static async getTicket(id: string): Promise<SupportTicket> {
-    const response = await fetchClient(`/support-tickets/${id}`, {
+    const response = await fetchClient(supportApiPath(`support-tickets/${id}`), {
       cache: "no-store",
     });
     const body = await readJson<{ data: SupportTicket }>(response);
@@ -200,7 +210,7 @@ export class SupportTicketService {
       resolution?: string;
     }
   ): Promise<SupportTicket> {
-    const response = await fetchClient(`/support-tickets/${id}`, {
+    const response = await fetchClient(supportApiPath(`support-tickets/${id}`), {
       method: "PUT",
       body: JSON.stringify(data),
     });
@@ -209,7 +219,7 @@ export class SupportTicketService {
   }
 
   static async getTicketStats(): Promise<TicketStats> {
-    const response = await fetchClient("/support-tickets/stats", {
+    const response = await fetchClient(supportApiPath("support-tickets/stats"), {
       cache: "no-store",
     });
     const body = await readJson<{ data: TicketStats }>(response);
@@ -226,9 +236,12 @@ export class SupportTicketService {
   }
 
   static async getTicketMessages(id: string): Promise<SupportTicketMessage[]> {
-    const response = await fetchClient(`/support-tickets/${id}/messages`, {
-      cache: "no-store",
-    });
+    const response = await fetchClient(
+      supportApiPath(`support-tickets/${id}/messages`),
+      {
+        cache: "no-store",
+      },
+    );
     const body = await readJson<{ data: SupportTicketMessage[] }>(response);
     return Array.isArray(body.data) ? body.data : [];
   }
@@ -237,10 +250,13 @@ export class SupportTicketService {
     id: string,
     data: { body: string; isInternal?: boolean }
   ): Promise<SupportTicketMessage> {
-    const response = await fetchClient(`/support-tickets/${id}/messages`, {
-      method: "POST",
-      body: JSON.stringify(data),
-    });
+    const response = await fetchClient(
+      supportApiPath(`support-tickets/${id}/messages`),
+      {
+        method: "POST",
+        body: JSON.stringify(data),
+      },
+    );
     const body = await readJson<{ data: SupportTicketMessage }>(response);
     this.invalidateMyTickets();
     return body.data;
@@ -251,12 +267,30 @@ export class SupportTicketService {
     action: "confirm" | "reopen",
     body?: string
   ): Promise<SupportTicket> {
-    const response = await fetchClient(`/support-tickets/${id}/confirm-resolution`, {
-      method: "POST",
-      body: JSON.stringify({ action, body }),
-    });
+    const response = await fetchClient(
+      supportApiPath(`support-tickets/${id}/confirm-resolution`),
+      {
+        method: "POST",
+        body: JSON.stringify({ action, body }),
+      },
+    );
     const result = await readJson<{ data: SupportTicket }>(response);
     this.invalidateMyTickets();
     return result.data;
+  }
+
+  static async escalateTicket(
+    id: string,
+    data: { target: "ops" | "billing"; note?: string },
+  ): Promise<SupportTicket> {
+    const response = await fetchClient(
+      supportApiPath(`support-tickets/${id}/escalate`),
+      {
+        method: "POST",
+        body: JSON.stringify(data),
+      },
+    );
+    const body = await readJson<{ data: SupportTicket }>(response);
+    return body.data;
   }
 }

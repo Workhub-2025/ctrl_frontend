@@ -5,16 +5,17 @@ import { useReducedMotion } from "framer-motion";
 
 export const ACCESSIBILITY_STORAGE_KEY = "ctrl-accessibility-settings";
 
+export type AccessibilityTheme = "slate" | "obsidian" | "daylight" | "parchment";
+export type AccessibilityTextSize = "100" | "112" | "125";
+
 export type AccessibilitySettings = {
-  theme: "dark-blue" | "black" | "soft-cream" | "light-blue";
-  textSize: "default" | "large" | "extra-large";
+  theme: AccessibilityTheme;
+  textSize: AccessibilityTextSize;
   lineSpacing: "default" | "comfortable" | "spacious";
   contrast: "default" | "high";
   motion: "full" | "reduced";
   enhancedFocus: boolean;
-  readingFont: boolean;
-  dyslexiaFont: boolean;
-  focusRuler: boolean;
+  fontFamily: "default" | "reading" | "dyslexia";
   hoverReader: boolean;
   grayscale: boolean;
   underlineLinks: boolean;
@@ -22,59 +23,153 @@ export type AccessibilitySettings = {
 };
 
 export const defaultAccessibilitySettings: AccessibilitySettings = {
-  theme: "dark-blue",
-  textSize: "default",
+  theme: "slate",
+  textSize: "100",
   lineSpacing: "default",
   contrast: "default",
   motion: "full",
   enhancedFocus: false,
-  readingFont: false,
-  dyslexiaFont: false,
-  focusRuler: false,
+  fontFamily: "default",
   hoverReader: false,
   grayscale: false,
   underlineLinks: false,
   saturation: "default",
 };
 
-export const accessibilityThemeClassName: Record<AccessibilitySettings["theme"], string> = {
-  "dark-blue": "bg-[#02040a]",
-  black: "bg-black",
-  "soft-cream": "bg-[#fdfaf2]",
-  "light-blue": "bg-[#eaf6ff]",
+export const accessibilityThemeClassName: Record<AccessibilityTheme, string> = {
+  slate: "bg-background",
+  obsidian: "bg-background",
+  daylight: "bg-background",
+  parchment: "bg-background",
 };
 
-function sanitiseSettings(input: Partial<AccessibilitySettings>): AccessibilitySettings {
-  const next = { ...defaultAccessibilitySettings, ...input };
+export const LIGHT_THEMES: ReadonlySet<AccessibilityTheme> = new Set([
+  "daylight",
+  "parchment",
+]);
 
-  if (!(next.theme in accessibilityThemeClassName)) {
-    next.theme = defaultAccessibilitySettings.theme;
+export function isLightAccessibilityTheme(theme: AccessibilityTheme): boolean {
+  return LIGHT_THEMES.has(theme);
+}
+
+const themes = ["slate", "obsidian", "daylight", "parchment"] as const;
+const textSizes = ["100", "112", "125"] as const;
+const lineSpacings = ["default", "comfortable", "spacious"] as const;
+const contrasts = ["default", "high"] as const;
+const motions = ["full", "reduced"] as const;
+const fontFamilies = ["default", "reading", "dyslexia"] as const;
+const saturations = ["default", "reduced"] as const;
+
+/** One-time migration from the pre-2026-07 theme / text-size keys. */
+const THEME_MIGRATION: Record<string, AccessibilityTheme> = {
+  "dark-blue": "slate",
+  black: "obsidian",
+  "light-blue": "daylight",
+  "soft-cream": "parchment",
+  slate: "slate",
+  obsidian: "obsidian",
+  daylight: "daylight",
+  parchment: "parchment",
+};
+
+const TEXT_SIZE_MIGRATION: Record<string, AccessibilityTextSize> = {
+  default: "100",
+  large: "112",
+  "extra-large": "125",
+  "100": "100",
+  "112": "112",
+  "125": "125",
+};
+
+function isOneOf<TValue extends string>(value: unknown, options: readonly TValue[]): value is TValue {
+  return typeof value === "string" && options.includes(value as TValue);
+}
+
+function storedBoolean(value: unknown, fallback: boolean) {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+function migrateTheme(value: unknown): AccessibilityTheme {
+  if (typeof value !== "string") return defaultAccessibilitySettings.theme;
+  return THEME_MIGRATION[value] ?? defaultAccessibilitySettings.theme;
+}
+
+function migrateTextSize(value: unknown): AccessibilityTextSize {
+  if (typeof value !== "string") return defaultAccessibilitySettings.textSize;
+  return TEXT_SIZE_MIGRATION[value] ?? defaultAccessibilitySettings.textSize;
+}
+
+export function sanitiseAccessibilitySettings(input: unknown): AccessibilitySettings {
+  const candidate =
+    input && typeof input === "object" && !Array.isArray(input)
+      ? (input as Record<string, unknown>)
+      : {};
+
+  // Graceful migration from older boolean flags to fontFamily enum
+  let migratedFontFamily: AccessibilitySettings["fontFamily"];
+  if (isOneOf(candidate.fontFamily, fontFamilies)) {
+    migratedFontFamily = candidate.fontFamily;
+  } else if (candidate.dyslexiaFont === true) {
+    migratedFontFamily = "dyslexia";
+  } else if (candidate.readingFont === true) {
+    migratedFontFamily = "reading";
+  } else {
+    migratedFontFamily = "default";
   }
 
-  return next;
+  return {
+    theme: migrateTheme(candidate.theme),
+    textSize: migrateTextSize(candidate.textSize),
+    lineSpacing: isOneOf(candidate.lineSpacing, lineSpacings)
+      ? candidate.lineSpacing
+      : defaultAccessibilitySettings.lineSpacing,
+    contrast: isOneOf(candidate.contrast, contrasts)
+      ? candidate.contrast
+      : defaultAccessibilitySettings.contrast,
+    motion: isOneOf(candidate.motion, motions) ? candidate.motion : defaultAccessibilitySettings.motion,
+    enhancedFocus: storedBoolean(candidate.enhancedFocus, defaultAccessibilitySettings.enhancedFocus),
+    fontFamily: migratedFontFamily,
+    hoverReader: storedBoolean(candidate.hoverReader, defaultAccessibilitySettings.hoverReader),
+    grayscale: storedBoolean(candidate.grayscale, defaultAccessibilitySettings.grayscale),
+    underlineLinks: storedBoolean(candidate.underlineLinks, defaultAccessibilitySettings.underlineLinks),
+    saturation: isOneOf(candidate.saturation, saturations)
+      ? candidate.saturation
+      : defaultAccessibilitySettings.saturation,
+  };
+}
+
+function readStoredSettings(): AccessibilitySettings {
+  if (typeof window === "undefined") return defaultAccessibilitySettings;
+
+  try {
+    const raw = window.localStorage.getItem(ACCESSIBILITY_STORAGE_KEY);
+    if (!raw) return defaultAccessibilitySettings;
+    return sanitiseAccessibilitySettings(JSON.parse(raw));
+  } catch {
+    return defaultAccessibilitySettings;
+  }
 }
 
 export function useAccessibilitySettings(options?: { enabled?: boolean }) {
   const enabled = options?.enabled ?? true;
   const [settings, setSettings] = useState<AccessibilitySettings>(defaultAccessibilitySettings);
+  const [storageReady, setStorageReady] = useState(false);
   const prefersReducedMotion = useReducedMotion();
   const reduceMotion = settings.motion === "reduced" || !!prefersReducedMotion;
   const prevThemeRef = useRef<AccessibilitySettings["theme"] | null>(null);
 
   useEffect(() => {
-    if (!enabled) return;
-
-    try {
-      const raw = window.localStorage.getItem(ACCESSIBILITY_STORAGE_KEY);
-      if (!raw) return;
-      setSettings(sanitiseSettings(JSON.parse(raw) as Partial<AccessibilitySettings>));
-    } catch {
-      setSettings(defaultAccessibilitySettings);
+    if (!enabled) {
+      setStorageReady(false);
+      return;
     }
+
+    setSettings(readStoredSettings());
+    setStorageReady(true);
   }, [enabled]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !storageReady) return;
 
     window.localStorage.setItem(ACCESSIBILITY_STORAGE_KEY, JSON.stringify(settings));
 
@@ -94,15 +189,13 @@ export function useAccessibilitySettings(options?: { enabled?: boolean }) {
     root.dataset.ctrlContrast = settings.contrast;
     root.dataset.ctrlMotion = reduceMotion ? "reduced" : "full";
     root.dataset.ctrlFocus = settings.enhancedFocus ? "enhanced" : "default";
-    root.dataset.ctrlReadingFont = settings.readingFont ? "enabled" : "default";
-    root.dataset.ctrlDyslexiaFont = settings.dyslexiaFont ? "enabled" : "default";
+    root.dataset.ctrlFontFamily = settings.fontFamily;
     root.dataset.ctrlGrayscale = settings.grayscale ? "enabled" : "default";
     root.dataset.ctrlUnderlineLinks = settings.underlineLinks ? "enabled" : "default";
     root.dataset.ctrlSaturation = settings.saturation;
 
     // Synchronise root dark/light class
-    const isLight = settings.theme === "soft-cream" || settings.theme === "light-blue";
-    if (isLight) {
+    if (isLightAccessibilityTheme(settings.theme)) {
       root.classList.remove("dark");
       root.classList.add("light");
     } else {
@@ -121,50 +214,7 @@ export function useAccessibilitySettings(options?: { enabled?: boolean }) {
       });
       return () => window.cancelAnimationFrame(id);
     }
-  }, [enabled, settings, reduceMotion]);
-
-  // Handle Focus Ruler
-  useEffect(() => {
-    if (!enabled) return;
-
-    if (settings.focusRuler) {
-      let ruler = document.getElementById("ctrl-reading-guide-ruler");
-      if (!ruler) {
-        ruler = document.createElement("div");
-        ruler.id = "ctrl-reading-guide-ruler";
-        ruler.style.position = "fixed";
-        ruler.style.left = "0";
-        ruler.style.right = "0";
-        ruler.style.height = "26px";
-        ruler.style.backgroundColor = "rgba(59, 130, 246, 0.12)";
-        ruler.style.borderTop = "2px solid rgba(59, 130, 246, 0.35)";
-        ruler.style.borderBottom = "2px solid rgba(59, 130, 246, 0.35)";
-        ruler.style.pointerEvents = "none";
-        ruler.style.zIndex = "999999";
-        ruler.style.transform = "translateY(-50%)";
-        ruler.style.top = "50%";
-        ruler.style.transition = "top 0.04s ease-out";
-        document.body.appendChild(ruler);
-      }
-
-      const handleMouseMove = (e: MouseEvent) => {
-        const currentRuler = document.getElementById("ctrl-reading-guide-ruler");
-        if (currentRuler) {
-          currentRuler.style.top = `${e.clientY}px`;
-        }
-      };
-
-      window.addEventListener("mousemove", handleMouseMove);
-      return () => {
-        window.removeEventListener("mousemove", handleMouseMove);
-        const currentRuler = document.getElementById("ctrl-reading-guide-ruler");
-        if (currentRuler) currentRuler.remove();
-      };
-    } else {
-      const currentRuler = document.getElementById("ctrl-reading-guide-ruler");
-      if (currentRuler) currentRuler.remove();
-    }
-  }, [enabled, settings.focusRuler]);
+  }, [enabled, storageReady, settings, reduceMotion]);
 
   // Handle Speech Hover Reader
   useEffect(() => {
@@ -172,7 +222,7 @@ export function useAccessibilitySettings(options?: { enabled?: boolean }) {
 
     if (settings.hoverReader) {
       let lastSpokenText = "";
-      let speechTimeout: any;
+      let speechTimeout: ReturnType<typeof setTimeout> | undefined;
 
       const handleMouseOver = (e: MouseEvent) => {
         const target = e.target as HTMLElement;
@@ -184,7 +234,7 @@ export function useAccessibilitySettings(options?: { enabled?: boolean }) {
         const text = target.innerText?.trim();
         if (!text || text === lastSpokenText) return;
 
-        clearTimeout(speechTimeout);
+        if (speechTimeout) clearTimeout(speechTimeout);
         speechTimeout = setTimeout(() => {
           if (typeof window !== "undefined" && window.speechSynthesis) {
             window.speechSynthesis.cancel();
@@ -200,7 +250,7 @@ export function useAccessibilitySettings(options?: { enabled?: boolean }) {
       };
 
       const handleMouseLeave = () => {
-        clearTimeout(speechTimeout);
+        if (speechTimeout) clearTimeout(speechTimeout);
         if (typeof window !== "undefined" && window.speechSynthesis) {
           window.speechSynthesis.cancel();
         }
@@ -212,7 +262,7 @@ export function useAccessibilitySettings(options?: { enabled?: boolean }) {
       return () => {
         document.removeEventListener("mouseover", handleMouseOver);
         document.removeEventListener("mouseleave", handleMouseLeave);
-        clearTimeout(speechTimeout);
+        if (speechTimeout) clearTimeout(speechTimeout);
         if (typeof window !== "undefined" && window.speechSynthesis) {
           window.speechSynthesis.cancel();
         }
@@ -223,8 +273,11 @@ export function useAccessibilitySettings(options?: { enabled?: boolean }) {
   return {
     settings,
     updateSettings: (patch: Partial<AccessibilitySettings>) =>
-      setSettings((current) => sanitiseSettings({ ...current, ...patch })),
-    resetSettings: () => setSettings(defaultAccessibilitySettings),
+      setSettings((current) => sanitiseAccessibilitySettings({ ...current, ...patch })),
+    resetSettings: () => {
+      setStorageReady(true);
+      setSettings(defaultAccessibilitySettings);
+    },
     reduceMotion,
     themeClassName: accessibilityThemeClassName[settings.theme],
   };

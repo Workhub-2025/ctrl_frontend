@@ -1,30 +1,28 @@
 import {
   CLIENT_DELIVERY_FEATURES,
-  CUSTOM_ASSESSMENT_VERSION,
   type ClientDeliveryFeatureKey,
   type ClientUpgradeBundleItem,
   type ClientUpgradeBundleLineItem,
 } from "@/lib/client/entitlements";
+export type { ClientUpgradeBundleItem, ClientUpgradeBundleLineItem };
 
 export type ClientUpgradePricing = {
   currency?: string;
   seatOneOffPence?: number;
   seatMonthlyPence?: number;
   assessmentAddonPence?: number;
-  versionUpgradePence?: number;
   featurePrices?: Record<string, number>;
+};
+
+export type QueuedAddonAssessment = {
+  slug: string;
+  label: string;
 };
 
 export type ClientUpgradeDraft = {
   requestedSeats: number;
   deliveryFeatures: Record<ClientDeliveryFeatureKey, boolean>;
-  assessmentVersions: Record<string, string>;
-  customVersionNotes: Record<string, string>;
-  addonAssessmentSlug: string | null;
-  addonAssessmentLabel: string | null;
-  addonNotes: string;
-  customAddonName: string;
-  notes: string;
+  queuedAddonAssessments: QueuedAddonAssessment[];
 };
 
 export type ClientEntitlementAssessment = {
@@ -33,22 +31,7 @@ export type ClientEntitlementAssessment = {
   maxVersion: string;
   summary?: string | null;
   availableVersions?: Array<{ version: string; title: string; description: string | null }>;
-  upgradeableVersions?: Array<{ version: string; title: string; description: string | null }>;
 };
-
-const CUSTOM_VERSION_PLACEHOLDERS: Record<string, string> = {
-  typing: "Describe custom typing wording, passages, or terminology for your organisation.",
-  prioritisation: "Describe the custom PJA pack, scenarios, or scoring context you need.",
-  "situational-judgement": "Describe the custom SJA scenarios or values framework you need.",
-  "call-simulation": "Describe the custom call scripts, personas, or grading criteria you need.",
-};
-
-export function getCustomVersionPlaceholder(slug: string) {
-  return (
-    CUSTOM_VERSION_PLACEHOLDERS[slug] ??
-    "Describe the custom assessment content, pack, or wording you need."
-  );
-}
 
 export function createEmptyUpgradeDraft(currentSeats: number): ClientUpgradeDraft {
   const baseline = Math.max(currentSeats, 1);
@@ -58,28 +41,11 @@ export function createEmptyUpgradeDraft(currentSeats: number): ClientUpgradeDraf
       deliveryRemote: false,
       deliveryHybrid: false,
     },
-    assessmentVersions: {},
-    customVersionNotes: {},
-    addonAssessmentSlug: null,
-    addonAssessmentLabel: null,
-    addonNotes: "",
-    customAddonName: "",
-    notes: "",
+    queuedAddonAssessments: [],
   };
 }
 
-function compareVersions(a: string, b: string) {
-  const left = a.split(".").map((part) => Number.parseInt(part, 10) || 0);
-  const right = b.split(".").map((part) => Number.parseInt(part, 10) || 0);
-  const length = Math.max(left.length, right.length, 3);
-  for (let index = 0; index < length; index += 1) {
-    const diff = (left[index] ?? 0) - (right[index] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
-}
-
-function seatOneOffPrice(pricing: ClientUpgradePricing) {
+function seatMonthlyPrice(pricing: ClientUpgradePricing) {
   return pricing.seatOneOffPence ?? pricing.seatMonthlyPence ?? 0;
 }
 
@@ -87,7 +53,7 @@ export function computePendingChanges(input: {
   draft: ClientUpgradeDraft;
   currentSeats: number;
   activeDeliveryFeatures: Record<ClientDeliveryFeatureKey, boolean>;
-  assessments: ClientEntitlementAssessment[];
+  assessments?: ClientEntitlementAssessment[];
 }) {
   const changes: string[] = [];
 
@@ -103,27 +69,8 @@ export function computePendingChanges(input: {
     }
   }
 
-  for (const assessment of input.assessments) {
-    const requested = input.draft.assessmentVersions[assessment.slug];
-    if (!requested || requested === assessment.maxVersion) continue;
-
-    if (requested === CUSTOM_ASSESSMENT_VERSION) {
-      const brief = input.draft.customVersionNotes[assessment.slug]?.trim();
-      if (brief && brief.length >= 20) {
-        changes.push(`${assessment.title}: custom content pack`);
-      }
-      continue;
-    }
-
-    if (compareVersions(requested, assessment.maxVersion) > 0) {
-      changes.push(`${assessment.title}: up to v${assessment.maxVersion} → up to v${requested}`);
-    }
-  }
-
-  if (input.draft.addonAssessmentSlug && input.draft.addonNotes.trim().length >= 20) {
-    changes.push(
-      `Add assessment: ${input.draft.addonAssessmentLabel ?? input.draft.customAddonName.trim()}`
-    );
+  for (const assessment of input.draft.queuedAddonAssessments) {
+    changes.push(`Add assessment: ${assessment.label}`);
   }
 
   return changes;
@@ -133,7 +80,7 @@ export function buildUpgradeBundleItems(input: {
   draft: ClientUpgradeDraft;
   currentSeats: number;
   activeDeliveryFeatures: Record<ClientDeliveryFeatureKey, boolean>;
-  assessments: ClientEntitlementAssessment[];
+  assessments?: ClientEntitlementAssessment[];
 }): ClientUpgradeBundleItem[] {
   const items: ClientUpgradeBundleItem[] = [];
 
@@ -155,43 +102,11 @@ export function buildUpgradeBundleItems(input: {
     }
   }
 
-  for (const assessment of input.assessments) {
-    const requested = input.draft.assessmentVersions[assessment.slug];
-    if (!requested || requested === assessment.maxVersion) continue;
-
-    if (requested === CUSTOM_ASSESSMENT_VERSION) {
-      const notes = input.draft.customVersionNotes[assessment.slug]?.trim() ?? "";
-      if (notes.length < 20) continue;
-      items.push({
-        type: "assessment_version",
-        assessmentSlug: assessment.slug,
-        assessmentLabel: assessment.title,
-        currentVersion: assessment.maxVersion,
-        requestedVersion: CUSTOM_ASSESSMENT_VERSION,
-        notes,
-      });
-      continue;
-    }
-
-    if (compareVersions(requested, assessment.maxVersion) <= 0) continue;
-    items.push({
-      type: "assessment_version",
-      assessmentSlug: assessment.slug,
-      assessmentLabel: assessment.title,
-      currentVersion: assessment.maxVersion,
-      requestedVersion: requested,
-    });
-  }
-
-  if (input.draft.addonAssessmentSlug && input.draft.addonNotes.trim().length >= 20) {
+  for (const assessment of input.draft.queuedAddonAssessments) {
     items.push({
       type: "new_assessment",
-      assessmentSlug: input.draft.addonAssessmentSlug,
-      assessmentLabel:
-        input.draft.addonAssessmentLabel ??
-        input.draft.customAddonName.trim() ??
-        input.draft.addonAssessmentSlug,
-      notes: input.draft.addonNotes.trim(),
+      assessmentSlug: assessment.slug,
+      assessmentLabel: assessment.label,
     });
   }
 
@@ -200,7 +115,8 @@ export function buildUpgradeBundleItems(input: {
 
 export function computeLineItems(
   items: ClientUpgradeBundleItem[],
-  pricing: ClientUpgradePricing
+  pricing: ClientUpgradePricing,
+  discountPercent?: number
 ): ClientUpgradeBundleLineItem[] {
   const lineItems: ClientUpgradeBundleLineItem[] = [];
 
@@ -209,40 +125,51 @@ export function computeLineItems(
       case "seat_increase": {
         const additional = Math.max(0, item.requestedSeats - item.currentSeats);
         if (additional > 0) {
+          let unitAmountPence = seatMonthlyPrice(pricing);
+          if (discountPercent) {
+            unitAmountPence = Math.round(unitAmountPence * (1 - discountPercent / 100));
+          }
           lineItems.push({
             label: `${additional} additional HM seat${additional === 1 ? "" : "s"}`,
             quantity: additional,
-            unitAmountPence: seatOneOffPrice(pricing),
+            unitAmountPence,
+            billingInterval: "once",
+            ctrlLineKind: "hm_seats",
           });
         }
         break;
       }
-      case "delivery_feature":
+      case "delivery_feature": {
+        let unitAmountPence = pricing.featurePrices?.[item.featureKey] ?? 0;
+        if (discountPercent) {
+          unitAmountPence = Math.round(unitAmountPence * (1 - discountPercent / 100));
+        }
         lineItems.push({
           label:
             CLIENT_DELIVERY_FEATURES.find((feature) => feature.key === item.featureKey)?.label ??
             item.featureKey,
           quantity: 1,
-          unitAmountPence: pricing.featurePrices?.[item.featureKey] ?? 0,
+          unitAmountPence,
+          billingInterval: "once",
+          ctrlLineKind: "delivery_feature",
         });
         break;
-      case "new_assessment":
+      }
+      case "new_assessment": {
+        let unitAmountPence = pricing.assessmentAddonPence ?? 0;
+        if (discountPercent) {
+          unitAmountPence = Math.round(unitAmountPence * (1 - discountPercent / 100));
+        }
         lineItems.push({
           label: `Add-on assessment: ${item.assessmentLabel}`,
           quantity: 1,
-          unitAmountPence: pricing.assessmentAddonPence ?? 0,
+          unitAmountPence,
+          billingInterval: "once",
+          ctrlLineKind: "assessment_addon",
+          assessmentSlug: item.assessmentSlug,
         });
         break;
-      case "assessment_version":
-        lineItems.push({
-          label:
-            item.requestedVersion === CUSTOM_ASSESSMENT_VERSION
-              ? `Custom content pack: ${item.assessmentLabel}`
-              : `${item.assessmentLabel} version upgrade (up to v${item.requestedVersion})`,
-          quantity: 1,
-          unitAmountPence: pricing.versionUpgradePence ?? 0,
-        });
-        break;
+      }
       default:
         break;
     }

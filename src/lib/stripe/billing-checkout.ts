@@ -5,7 +5,16 @@ import type {
   ClientUpgradeBundleLineItem,
   ClientUpgradeRequestPayload,
 } from "@/lib/client/entitlements";
+import { stripeReturnAppUrl } from "@/lib/public-app-urls";
+import {
+  monthlyAssessmentAddonPence,
+  monthlySeatPricePence,
+  payloadUsesSubscriptionCheckout,
+} from "@/lib/stripe/billing-recurring";
+import { buildStripeSubscriptionCheckoutData } from "@/lib/stripe/subscription-checkout";
 import { getStripeClient } from "@/lib/stripe/server";
+
+const CTRL_STRIPE_LINE_KIND_KEY = "ctrlLineKind";
 
 export type BillingRequestCheckoutRow = {
   documentId?: string;
@@ -15,10 +24,12 @@ export type BillingRequestCheckoutRow = {
   requestKind?: string;
   upgradeType?: string;
   payload?: ClientUpgradeRequestPayload;
+  amountDuePence?: number;
 };
 
+/** @deprecated Prefer stripeReturnAppUrl — kept for existing imports. */
 export function getStripeAppUrl() {
-  return process.env.NEXT_PUBLIC_APP_URL ?? process.env.NEXTAUTH_URL ?? "http://localhost:3000";
+  return stripeReturnAppUrl();
 }
 
 function sumLineItems(lineItems: ClientUpgradeBundleLineItem[]) {
@@ -33,9 +44,8 @@ function computeBundleLineItemsFromPricing(
     return payload.lineItems;
   }
 
-  const seatPrice = Number(pricing.seatOneOffPence ?? pricing.seatMonthlyPence ?? 0);
-  const addonPrice = Number(pricing.assessmentAddonPence ?? 0);
-  const versionPrice = Number(pricing.versionUpgradePence ?? 0);
+  const seatPrice = monthlySeatPricePence(pricing);
+  const addonPrice = monthlyAssessmentAddonPence(pricing);
   const featurePrices =
     pricing.featurePrices && typeof pricing.featurePrices === "object"
       ? (pricing.featurePrices as Record<string, number>)
@@ -52,6 +62,7 @@ function computeBundleLineItemsFromPricing(
             label: `${additional} additional HM seat${additional === 1 ? "" : "s"}`,
             quantity: additional,
             unitAmountPence: seatPrice,
+            billingInterval: "month",
           });
         }
         break;
@@ -61,6 +72,7 @@ function computeBundleLineItemsFromPricing(
           label: item.featureKey === "deliveryRemote" ? "Remote delivery" : "Hybrid delivery",
           quantity: 1,
           unitAmountPence: featurePrices[item.featureKey] ?? 0,
+          billingInterval: "once",
         });
         break;
       case "new_assessment":
@@ -68,13 +80,7 @@ function computeBundleLineItemsFromPricing(
           label: `Add-on assessment: ${item.assessmentLabel}`,
           quantity: 1,
           unitAmountPence: addonPrice,
-        });
-        break;
-      case "assessment_version":
-        lineItems.push({
-          label: `${item.assessmentLabel} version upgrade (up to v${item.requestedVersion})`,
-          quantity: 1,
-          unitAmountPence: versionPrice,
+          billingInterval: "month",
         });
         break;
       default:
@@ -87,15 +93,23 @@ function computeBundleLineItemsFromPricing(
 
 export function computeUpgradeAmountPence(
   payload: ClientUpgradeRequestPayload,
-  pricing: Record<string, number | string>
+  pricing: Record<string, number | string>,
+  billingRequest?: BillingRequestCheckoutRow
 ): number {
+  if (
+    billingRequest &&
+    typeof billingRequest.amountDuePence === "number" &&
+    billingRequest.amountDuePence > 0
+  ) {
+    return billingRequest.amountDuePence;
+  }
+
   switch (payload.type) {
     case "upgrade_bundle":
       return sumLineItems(computeBundleLineItemsFromPricing(payload, pricing));
     case "seat_increase":
       return (
-        Math.max(0, payload.requestedSeats - payload.currentSeats) *
-        Number(pricing.seatOneOffPence ?? pricing.seatMonthlyPence ?? 0)
+        Math.max(0, payload.requestedSeats - payload.currentSeats) * monthlySeatPricePence(pricing)
       );
     case "delivery_feature":
       return Number(
@@ -104,14 +118,41 @@ export function computeUpgradeAmountPence(
           : 0
       );
     case "new_assessment":
-      return Number(pricing.assessmentAddonPence ?? 0);
-    case "assessment_version":
-      return Number(pricing.versionUpgradePence ?? 0);
+      return monthlyAssessmentAddonPence(pricing);
     case "contract_extension":
+      return Number(pricing.basePlatformYearlyPence ?? pricing.basePlatformMonthlyPence ?? 0);
+    case "contract_activation":
       return Number(pricing.basePlatformYearlyPence ?? pricing.basePlatformMonthlyPence ?? 0);
     default:
       return 0;
   }
+}
+
+function mapLineItemToStripe(
+  item: ClientUpgradeBundleLineItem,
+  currency: string,
+  fallbackDescription: string
+): Stripe.Checkout.SessionCreateParams.LineItem {
+  const isMonthly = item.billingInterval === "month";
+
+  return {
+    quantity: item.quantity,
+    price_data: {
+      currency,
+      unit_amount: item.unitAmountPence,
+      recurring: isMonthly ? { interval: "month" } : undefined,
+      product_data: {
+        name: item.label,
+        description: isMonthly
+          ? `${item.label} · paid monthly via Direct Debit`
+          : fallbackDescription,
+        metadata: {
+          ...(item.ctrlLineKind ? { [CTRL_STRIPE_LINE_KIND_KEY]: item.ctrlLineKind } : {}),
+          ...(item.assessmentSlug ? { assessmentSlug: item.assessmentSlug } : {}),
+        },
+      },
+    },
+  };
 }
 
 function buildStripeLineItems(
@@ -120,39 +161,96 @@ function buildStripeLineItems(
   pricing: Record<string, number | string>,
   currency: string
 ): Stripe.Checkout.SessionCreateParams.LineItem[] {
+  const snapshottedAmount = billingRequest.amountDuePence;
+  const isContractCheckout =
+    payload.type === "contract_activation" || payload.type === "contract_extension";
+
+  if (typeof snapshottedAmount === "number" && snapshottedAmount > 0 && isContractCheckout) {
+    return [
+      {
+        quantity: 1,
+        price_data: {
+          currency,
+          unit_amount: Math.round(snapshottedAmount / 12),
+          recurring: { interval: "month" },
+          product_data: {
+            name: billingRequest.subject ?? "CTRL platform upgrade",
+            description: "Annual platform contract · paid monthly via Direct Debit",
+            metadata: { [CTRL_STRIPE_LINE_KIND_KEY]: "platform" },
+          },
+        },
+      },
+    ];
+  }
+
+  const fallbackDescription = billingRequest.subject ?? "CTRL platform upgrade";
+
   if (payload.type === "upgrade_bundle") {
     const bundleLineItems = computeBundleLineItemsFromPricing(payload, pricing);
     if (bundleLineItems.length === 0) {
       throw new Error("No billable line items found for this upgrade bundle");
     }
 
-    return bundleLineItems.map((item) => ({
-      quantity: item.quantity,
-      price_data: {
-        currency,
-        unit_amount: item.unitAmountPence,
-        product_data: {
-          name: item.label,
-          description: billingRequest.subject ?? "CTRL platform upgrade",
-        },
-      },
-    }));
+    return bundleLineItems.map((item) => mapLineItemToStripe(item, currency, fallbackDescription));
   }
 
-  const amountPence = computeUpgradeAmountPence(payload, pricing);
+  if (payload.type === "seat_increase") {
+    const additional = Math.max(0, payload.requestedSeats - payload.currentSeats);
+    if (additional <= 0) {
+      throw new Error("No additional seats to bill");
+    }
+
+    return [
+      mapLineItemToStripe(
+        {
+          label: `${additional} additional HM seat${additional === 1 ? "" : "s"}`,
+          quantity: additional,
+          unitAmountPence: monthlySeatPricePence(pricing),
+          billingInterval: "month",
+          ctrlLineKind: "hm_seats",
+        },
+        currency,
+        fallbackDescription
+      ),
+    ];
+  }
+
+  if (payload.type === "new_assessment") {
+    return [
+      mapLineItemToStripe(
+        {
+          label: `Add-on assessment: ${payload.assessmentLabel}`,
+          quantity: 1,
+          unitAmountPence: monthlyAssessmentAddonPence(pricing),
+          billingInterval: "month",
+          ctrlLineKind: "assessment_addon",
+          assessmentSlug: payload.assessmentSlug,
+        },
+        currency,
+        fallbackDescription
+      ),
+    ];
+  }
+
+  const amountPence = computeUpgradeAmountPence(payload, pricing, billingRequest);
   if (amountPence <= 0) {
     throw new Error("Pricing is not configured for this upgrade type. Set prices in Admin → Billing.");
   }
+
+  const usesSubscription = payloadUsesSubscriptionCheckout(payload);
 
   return [
     {
       quantity: 1,
       price_data: {
         currency,
-        unit_amount: amountPence,
+        unit_amount: usesSubscription ? Math.round(amountPence / 12) : amountPence,
+        recurring: usesSubscription ? { interval: "month" } : undefined,
         product_data: {
           name: billingRequest.subject ?? "CTRL platform upgrade",
-          description: billingRequest.upgradeType?.replace(/_/g, " ") ?? "Upgrade request",
+          description: usesSubscription
+            ? "Annual platform contract · paid monthly via Direct Debit"
+            : (billingRequest.upgradeType?.replace(/_/g, " ") ?? "Upgrade request"),
         },
       },
     },
@@ -161,7 +259,8 @@ function buildStripeLineItems(
 
 export async function createBillingCheckoutSession(
   billingRequest: BillingRequestCheckoutRow,
-  pricing: Record<string, number | string>
+  pricing: Record<string, number | string>,
+  options?: { stripeCustomerId?: string | null }
 ): Promise<{
   checkoutSession: Stripe.Checkout.Session;
   amountPence: number;
@@ -173,7 +272,7 @@ export async function createBillingCheckoutSession(
     throw new Error("Billing request payload is missing");
   }
 
-  const amountPence = computeUpgradeAmountPence(payload, pricing);
+  const amountPence = computeUpgradeAmountPence(payload, pricing, billingRequest);
   if (amountPence <= 0) {
     throw new Error("Pricing is not configured for this upgrade type. Set prices in Admin → Billing.");
   }
@@ -185,11 +284,15 @@ export async function createBillingCheckoutSession(
   }
 
   const requestKind = billingRequest.requestKind ?? "client_upgrade";
+  const usesSubscription = payloadUsesSubscriptionCheckout(payload);
+  const stripeCustomerId = options?.stripeCustomerId?.trim();
   const stripe = getStripeClient();
   const checkoutSession = await stripe.checkout.sessions.create({
-    mode: "payment",
-    success_url: `${getStripeAppUrl()}/client-dashboard/upgrade-requests/?paid=1&session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${getStripeAppUrl()}/client-dashboard/upgrade-requests/?cancelled=1`,
+    mode: usesSubscription ? "subscription" : "payment",
+    ...(stripeCustomerId ? { customer: stripeCustomerId } : {}),
+    ...(usesSubscription ? { subscription_data: buildStripeSubscriptionCheckoutData() } : {}),
+    success_url: `${getStripeAppUrl()}/client-dashboard/billing/?paid=1&session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${getStripeAppUrl()}/client-dashboard/billing/?cancelled=1`,
     line_items: buildStripeLineItems(billingRequest, payload, pricing, currency),
     metadata: {
       requestKind,
@@ -201,3 +304,5 @@ export async function createBillingCheckoutSession(
 
   return { checkoutSession, amountPence, currency, requestDocumentId };
 }
+
+export { payloadUsesSubscriptionCheckout };

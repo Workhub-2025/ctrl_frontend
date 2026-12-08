@@ -1,17 +1,17 @@
-import { Suspense } from "react";
-import {
-  CandidateAssessmentsLoadingSkeleton,
-  CandidateDashboardContent,
-} from "@/components/dashboard/candidate-dashboard-content";
+import { redirect } from "next/navigation";
 
-export const metadata = {
-  title: "My Assessments",
-};
+export default async function MyAssessmentsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
+}) {
+  const resolvedParams = await searchParams;
+  const session = resolvedParams?.session;
 
-export default function MyAssessmentsPage() {
-  return (
-    <Suspense fallback={<CandidateAssessmentsLoadingSkeleton />}>
-      <CandidateDashboardContent />
-    </Suspense>
-  );
+  if (session && typeof session === "string") {
+    redirect(`/candidate-dashboard?session=${encodeURIComponent(session)}`);
+  }
+
+  redirect("/candidate-dashboard");
 }
+

@@ -1,65 +1,60 @@
+import {
+  CORE_PLATFORM_ASSESSMENTS,
+  CORE_PLATFORM_ASSESSMENT_SLUGS,
+  PREMIUM_PLATFORM_ASSESSMENTS as PREMIUM_REGISTRY_ENTRIES,
+  assessmentEntitlementTier,
+  getAssessmentPlatformEntry,
+} from "@/lib/assessment-platform-registry";
+
 export const CLIENT_DELIVERY_FEATURES = [
   { key: "deliveryRemote", label: "Remote delivery", group: "Delivery" },
   { key: "deliveryHybrid", label: "Hybrid delivery", group: "Delivery" },
 ] as const;
 
-/** @deprecated Billable client upgrades use CLIENT_DELIVERY_FEATURES only. Difficulty options are not features. */
 export const CLIENT_PLATFORM_FEATURES = [
   ...CLIENT_DELIVERY_FEATURES,
-  { key: "advancedPja", label: "Advanced PJA scoring", group: "Prioritisation" },
-  { key: "extremePja", label: "Extreme PJA scoring", group: "Prioritisation" },
-  { key: "typingIntermediate", label: "Intermediate typing", group: "Typing" },
-  { key: "typingExtreme", label: "Extreme typing", group: "Typing" },
+  { key: "assessmentRecovery", label: "Assessment recovery audit", group: "Recovery" },
 ] as const;
 
-export const DEFAULT_PLATFORM_ASSESSMENT_SLUGS = [
-  "situational-judgement",
-  "typing",
-  "prioritisation",
-  "call-simulation",
-] as const;
+/** Derived from `assessment-platform-registry` (core tier). */
+export const DEFAULT_PLATFORM_ASSESSMENT_SLUGS = CORE_PLATFORM_ASSESSMENT_SLUGS;
 
-export type DefaultPlatformAssessmentSlug = (typeof DEFAULT_PLATFORM_ASSESSMENT_SLUGS)[number];
+export type DefaultPlatformAssessmentSlug =
+  (typeof CORE_PLATFORM_ASSESSMENTS)[number]["slug"];
+
+function toEntitlementRow(entry: {
+  slug: string;
+  shortLabel: string;
+  title: string;
+  description: string;
+}) {
+  return {
+    key: entry.slug,
+    label: entry.shortLabel,
+    title: entry.title,
+    description: entry.description,
+  };
+}
 
 /** Core assessments included on every client platform by default. */
-export const DEFAULT_PLATFORM_ASSESSMENTS = [
-  {
-    key: "situational-judgement",
-    label: "SJA",
-    title: "Situational judgement",
-    description: "Situational judgement assessment content",
-  },
-  {
-    key: "typing",
-    label: "TA",
-    title: "Typing assessment",
-    description: "Typing assessment content",
-  },
-  {
-    key: "prioritisation",
-    label: "PJA",
-    title: "Prioritisation",
-    description: "Prioritisation assessment content",
-  },
-  {
-    key: "call-simulation",
-    label: "SCA",
-    title: "Simulated call",
-    description: "Simulated call assessment content",
-  },
-] as const;
+export const DEFAULT_PLATFORM_ASSESSMENTS =
+  CORE_PLATFORM_ASSESSMENTS.map(toEntitlementRow);
 
-/** @deprecated Use DEFAULT_PLATFORM_ASSESSMENTS */
-export const CLIENT_ASSESSMENT_ENTITLEMENTS = DEFAULT_PLATFORM_ASSESSMENTS;
+/** Premium catalogue assessments that require a paid unlock. */
+export const PREMIUM_PLATFORM_ASSESSMENTS =
+  PREMIUM_REGISTRY_ENTRIES.map(toEntitlementRow);
 
-export const DEFAULT_PLATFORM_ASSESSMENT_VERSION_ENTITLEMENTS = DEFAULT_PLATFORM_ASSESSMENTS.map(
-  (assessment) => ({
+export function resolveAssessmentCatalogueTitle(slug: string): string {
+  return getAssessmentPlatformEntry(slug)?.title ?? slug;
+}
+
+export const DEFAULT_PLATFORM_ASSESSMENT_VERSION_ENTITLEMENTS =
+  DEFAULT_PLATFORM_ASSESSMENTS.map((assessment) => ({
     key: assessment.key,
     label: assessment.label,
     title: assessment.title,
     description: assessment.description,
-  })
-);
+  }));
 
 export type ClientAssessmentSlug = DefaultPlatformAssessmentSlug;
 
@@ -70,7 +65,7 @@ export type ClientCatalogueAssessment = {
 };
 
 export function isDefaultPlatformAssessment(slug: string) {
-  return DEFAULT_PLATFORM_ASSESSMENT_SLUGS.includes(slug as DefaultPlatformAssessmentSlug);
+  return assessmentEntitlementTier(slug) === "core";
 }
 
 export function getClientAdditionalAssessmentSlugs(features?: Record<string, unknown> | null) {
@@ -79,13 +74,27 @@ export function getClientAdditionalAssessmentSlugs(features?: Record<string, unk
   return raw.filter((item): item is string => typeof item === "string" && item.length > 0);
 }
 
-export function getEntitledAssessmentSlugs(features?: Record<string, unknown> | null) {
-  return [...DEFAULT_PLATFORM_ASSESSMENT_SLUGS, ...getClientAdditionalAssessmentSlugs(features)];
+export type EntitlementAwareAssessment = {
+  slug?: string | null;
+  entitlementTier?: string | null;
+};
+
+/** True when catalogue row is a premium add-on (`entitlementTier: premium`). */
+export function isPremiumCatalogueTier(entitlementTier?: string | null): boolean {
+  return entitlementTier === "premium";
 }
 
-export function resolveAssessmentLabel(slug: string, title?: string) {
-  const known = DEFAULT_PLATFORM_ASSESSMENTS.find((assessment) => assessment.key === slug);
-  return title || known?.title || slug.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+/** Mirrors BackEnd `isAssessmentIncludedForClient()` — use with catalogue `entitlementTier`. */
+export function isAssessmentEntitledForClient(
+  assessment: EntitlementAwareAssessment,
+  features?: Record<string, unknown> | null,
+) {
+  const slug = assessment.slug;
+  if (!slug) return false;
+  if (assessment.entitlementTier === "core" || isDefaultPlatformAssessment(slug)) {
+    return true;
+  }
+  return getClientAdditionalAssessmentSlugs(features).includes(slug);
 }
 
 export type ClientDeliveryFeatureKey = (typeof CLIENT_DELIVERY_FEATURES)[number]["key"];
@@ -104,14 +113,6 @@ export type ClientUpgradeBundleItem =
       type: "new_assessment";
       assessmentSlug: string;
       assessmentLabel: string;
-      notes: string;
-    }
-  | {
-      type: "assessment_version";
-      assessmentSlug: string;
-      assessmentLabel: string;
-      currentVersion: string;
-      requestedVersion: string;
       notes?: string;
     };
 
@@ -121,12 +122,17 @@ export type ClientUpgradeBundleLineItem = {
   label: string;
   quantity: number;
   unitAmountPence: number;
+  /** Monthly recurring DD charge vs one-time unlock fee */
+  billingInterval?: "month" | "once";
+  /** Stripe product metadata — maps subscription items for DD adjustments */
+  ctrlLineKind?: "platform" | "hm_seats" | "assessment_addon" | "delivery_feature";
+  assessmentSlug?: string;
 };
 
 export type ClientInitiatedUpgradeType =
   | "seat_increase"
+  | "seat_decrease"
   | "new_assessment"
-  | "assessment_version"
   | "delivery_feature"
   | "upgrade_bundle";
 
@@ -143,6 +149,13 @@ export type ClientUpgradeRequestPayload =
       notes?: string;
     }
   | {
+      type: "seat_decrease";
+      currentSeats: number;
+      requestedSeats: number;
+      seatNumbersToRemove: number[];
+      notes?: string;
+    }
+  | {
       type: "delivery_feature";
       featureKey: ClientDeliveryFeatureKey;
     }
@@ -150,14 +163,6 @@ export type ClientUpgradeRequestPayload =
       type: "new_assessment";
       assessmentSlug: string;
       assessmentLabel: string;
-      notes: string;
-    }
-  | {
-      type: "assessment_version";
-      assessmentSlug: string;
-      assessmentLabel: string;
-      currentVersion: string;
-      requestedVersion: string;
       notes?: string;
     }
   | {
@@ -203,29 +208,9 @@ export type ClientUpgradeRequestRecord = {
   amountDuePence?: number | null;
   currency?: string;
   stripeCheckoutSessionId?: string | null;
+  checkoutUrl?: string | null;
   clientName?: string;
 };
-
-export function getAssessmentVersionAccess(features?: Record<string, unknown> | null) {
-  const access = features?.assessmentVersionAccess;
-  return access && typeof access === "object" && !Array.isArray(access)
-    ? (access as Partial<Record<ClientAssessmentSlug, string>>)
-    : {};
-}
-
-export function getAssessmentMaxVersion(
-  features: Record<string, unknown> | null | undefined,
-  assessmentKey: string
-) {
-  const access = getAssessmentVersionAccess(features);
-  if (typeof access[assessmentKey as ClientAssessmentSlug] === "string" && access[assessmentKey as ClientAssessmentSlug]) {
-    return access[assessmentKey as ClientAssessmentSlug] as string;
-  }
-  if (features?.assessmentVersion150 === true) {
-    return "1.5.0";
-  }
-  return "1.0.0";
-}
 
 export function isPlatformFeatureEnabled(
   features: Record<string, unknown> | null | undefined,
@@ -254,10 +239,6 @@ function buildBundleSubject(items: ClientUpgradeBundleItem[]) {
         }`;
       case "new_assessment":
         return `Upgrade request: add ${item.assessmentLabel} assessment`;
-      case "assessment_version":
-        return item.requestedVersion === CUSTOM_ASSESSMENT_VERSION
-          ? `Upgrade request: custom ${item.assessmentLabel} content pack`
-          : `Upgrade request: ${item.assessmentLabel} up to v${item.requestedVersion}`;
       default:
         return "Platform upgrade request";
     }
@@ -275,6 +256,8 @@ export function buildUpgradeRequestSubject(payload: ClientUpgradeRequestPayload)
       return buildBundleSubject(payload.items);
     case "seat_increase":
       return `Upgrade request: ${payload.requestedSeats} hiring manager seats`;
+    case "seat_decrease":
+      return `Seat reduction request: ${payload.requestedSeats} hiring manager seats`;
     case "delivery_feature":
       return `Upgrade request: ${
         CLIENT_DELIVERY_FEATURES.find((feature) => feature.key === payload.featureKey)?.label ??
@@ -282,10 +265,6 @@ export function buildUpgradeRequestSubject(payload: ClientUpgradeRequestPayload)
       }`;
     case "new_assessment":
       return `Upgrade request: add ${payload.assessmentLabel} assessment`;
-    case "assessment_version":
-      return payload.requestedVersion === CUSTOM_ASSESSMENT_VERSION
-        ? `Upgrade request: custom ${payload.assessmentLabel} content pack`
-        : `Upgrade request: ${payload.assessmentLabel} up to v${payload.requestedVersion}`;
     default:
       return "Platform upgrade request";
   }
@@ -300,12 +279,12 @@ function describeBundleItem(item: ClientUpgradeBundleItem, index: number) {
         CLIENT_DELIVERY_FEATURES.find((feature) => feature.key === item.featureKey)?.label ??
         item.featureKey
       }`;
-    case "new_assessment":
-      return `${index}. Add assessment: ${item.assessmentLabel} (${item.assessmentSlug})\n   Business case: ${item.notes.trim()}`;
-    case "assessment_version":
-      return item.requestedVersion === CUSTOM_ASSESSMENT_VERSION
-        ? `${index}. Custom content pack: ${item.assessmentLabel}\n   Brief: ${item.notes?.trim() ?? ""}`
-        : `${index}. ${item.assessmentLabel}: v${item.currentVersion} -> v${item.requestedVersion}`;
+    case "new_assessment": {
+      const businessCase = item.notes?.trim();
+      return businessCase
+        ? `${index}. Add assessment: ${item.assessmentLabel} (${item.assessmentSlug})\n   Business case: ${businessCase}`
+        : `${index}. Add assessment: ${item.assessmentLabel} (${item.assessmentSlug})`;
+    }
     default:
       return `${index}. Entitlement change`;
   }
@@ -347,19 +326,24 @@ Requested seats: ${payload.requestedSeats}
 Additional seats requested: ${Math.max(0, payload.requestedSeats - payload.currentSeats)}
 
 ${payload.notes?.trim() ? `Additional context:\n${payload.notes.trim()}` : ""}`.trim();
-    case "new_assessment":
-      return `${header}Request type: New assessment entitlement
-Assessment: ${payload.assessmentLabel} (${payload.assessmentSlug})
-
-Business case:
-${payload.notes.trim()}`.trim();
-    case "assessment_version":
-      return `${header}Request type: Assessment version upgrade
-Assessment: ${payload.assessmentLabel} (${payload.assessmentSlug})
-Current max version: v${payload.currentVersion}
-Requested max version: v${payload.requestedVersion}
+    case "seat_decrease":
+      return `${header}Request type: Hiring manager seat reduction
+Current contracted seats: ${payload.currentSeats}
+Requested seats: ${payload.requestedSeats}
+Seats to remove: ${payload.seatNumbersToRemove.map((seat) => `Seat ${seat}`).join(", ")}
 
 ${payload.notes?.trim() ? `Additional context:\n${payload.notes.trim()}` : ""}`.trim();
+    case "new_assessment": {
+      const businessCase = payload.notes?.trim();
+      const lines = [
+        `${header}Request type: New assessment entitlement`,
+        `Assessment: ${payload.assessmentLabel} (${payload.assessmentSlug})`,
+      ];
+      if (businessCase) {
+        lines.push("", "Business case:", businessCase);
+      }
+      return lines.join("\n").trim();
+    }
     default:
       return header.trim();
   }

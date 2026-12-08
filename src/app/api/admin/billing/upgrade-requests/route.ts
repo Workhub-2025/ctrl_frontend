@@ -1,9 +1,7 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth/next";
-import { authOptions } from "@/lib/auth/next-auth-options";
-import { getServerStrapiJwt } from "@/lib/auth/strapi-jwt";
-import { isAdminRole } from "@/lib/auth/role-model";
-import { strapiRequest } from "@/services/hiring-manager-campaigns.service";
+
+import { requireAdminDualAccess } from "@/lib/auth/admin-dual-access";
+import { createFirebaseBillingApi } from "@/lib/firebase-billing-api";
 
 export type AdminUpgradeRequestRow = {
   documentId?: string;
@@ -24,21 +22,18 @@ export type AdminUpgradeRequestRow = {
 };
 
 export async function GET() {
-  const session = await getServerSession(authOptions);
-  const strapiJwt = await getServerStrapiJwt();
-  if (!session?.user?.id || !strapiJwt) {
-    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-  }
-  if (!isAdminRole(session.user.role)) {
-    return NextResponse.json({ error: "Administrator access required" }, { status: 403 });
+  const auth = await requireAdminDualAccess("billing.read");
+  if ("error" in auth) {
+    return auth.error;
   }
 
   try {
-    const response = await strapiRequest<{ data?: AdminUpgradeRequestRow[] }>(
-      "/admin/billing/upgrade-requests"
+    const billing = createFirebaseBillingApi(
+      auth.domainApi,
+      auth.firebaseSessionCookie,
     );
-
-    const data = (response.data ?? [])
+    const rows = await billing.listAdminBillingRequests();
+    const data = (rows ?? [])
       .filter((row) => row.requestKind === "client_upgrade")
       .map((row) => ({
         id: String(row.documentId ?? row.id ?? ""),
@@ -50,15 +45,24 @@ export async function GET() {
         billingStatus: row.billingStatus ?? "requested",
         amountDuePence: row.amountDuePence ?? null,
         currency: row.currency ?? "gbp",
-        createdAt: row.createdAt ?? "",
+        createdAt:
+          typeof row.createdAt === "string"
+            ? row.createdAt
+            : row.createdAt
+              ? new Date(row.createdAt as unknown as string).toISOString()
+              : "",
         payload: row.payload ?? null,
       }));
-
     return NextResponse.json({ data });
   } catch (error) {
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Upgrade requests could not be loaded" },
-      { status: 500 }
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Upgrade requests could not be loaded",
+      },
+      { status: 500 },
     );
   }
 }

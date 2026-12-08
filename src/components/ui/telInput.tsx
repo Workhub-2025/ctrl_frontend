@@ -13,8 +13,8 @@ const IntlTelInput = dynamic(() => import("intl-tel-input/reactWithUtils"), {
   loading: () => (
     <div className="flex h-10 w-full rounded-md border border-input bg-background px-12 py-2 text-base">
       <input 
-        className="w-full bg-transparent outline-none placeholder:text-muted-foreground"
-        placeholder="Loading..."
+        className="w-full bg-transparent outline-none focus-visible:ring-2 focus-visible:ring-primary placeholder:text-muted-foreground"
+        placeholder="Loading…"
         disabled
       />
     </div>
@@ -180,7 +180,7 @@ const TelInput = forwardRef<TelInputRef, TelInputProps>(({
         <div className="relative">
           <input
             className={cn(
-              "flex h-10 w-full rounded-xl border border-border/70 dark:border-white/10 bg-background/50 dark:bg-black/20 px-12 py-2 text-base ring-offset-background",
+              "flex h-10 w-full rounded-xl border border-border bg-background px-12 py-2 text-base ring-offset-background",
               "file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground",
               "placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2",
               "focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-50",
@@ -221,7 +221,7 @@ const TelInput = forwardRef<TelInputRef, TelInputProps>(({
           usePreciseValidation={usePreciseValidation}
           inputProps={{
             className: cn(
-              "flex h-10 w-full rounded-xl border border-border/70 dark:border-white/10 bg-background/50 dark:bg-black/20 px-12 py-2 text-base ring-offset-background",
+              "flex h-10 w-full rounded-xl border border-border bg-background px-12 py-2 text-base ring-offset-background",
               "file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground",
               "placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2",
               "focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-50",

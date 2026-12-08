@@ -3,16 +3,26 @@ import type { NextRequest } from "next/server";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth/next-auth-options";
 import { applyRateLimit, extractClientIp } from "@/lib/security/api-rate-limit";
-import { updateHiringManagerCampaignAssessmentStack } from "@/services/hiring-manager-campaigns.service";
+import {
+  readAssessmentWeight,
+  validateAssessmentStackPayload,
+} from "@/lib/hiring-manager/campaign-assessment-settings";
+import { recruitmentIdempotencyKey } from "@/lib/firebase-recruitment-api";
+import { requireFirebaseRecruitmentSession } from "@/lib/firebase-recruitment-bff";
 
-import { requireHmSession, handleBffRouteError } from "@/lib/auth/bff-session";
+import { handleBffRouteError } from "@/lib/auth/bff-session";
 import { rejectMutatingCrossOrigin } from "@/lib/security/bff-mutation-guard";
+import {
+  readAssessmentSettingVersion,
+  resolveCatalogueReleaseId,
+} from "@/lib/hiring-manager/resolve-assessment-release";
 export async function PUT(
   request: NextRequest,
   context: { params: Promise<{ campaignId: string }> }
 ) {
   try {
-    await requireHmSession();
+    const { context: actor, recruitment } =
+      await requireFirebaseRecruitmentSession("hiring_manager");
 
     const crossOriginResponse = rejectMutatingCrossOrigin(request);
     if (crossOriginResponse) return crossOriginResponse;
@@ -38,7 +48,7 @@ export async function PUT(
     try {
       const { campaignId } = await context.params;
       const body = await request.json().catch(() => ({}));
-      const assessmentDocumentIds = Array.isArray(body?.assessmentDocumentIds)
+      const assessmentDocumentIds: string[] = Array.isArray(body?.assessmentDocumentIds)
         ? body.assessmentDocumentIds.filter((value: unknown) => typeof value === "string")
         : [];
 
@@ -46,18 +56,69 @@ export async function PUT(
         return NextResponse.json({ error: "At least one assessment is required" }, { status: 400 });
       }
 
-      await updateHiringManagerCampaignAssessmentStack(campaignId, {
+      const assessmentSettings =
+        body?.assessmentSettings && typeof body.assessmentSettings === "object"
+          ? body.assessmentSettings
+          : undefined;
+
+      const weightError = validateAssessmentStackPayload({
         assessmentDocumentIds,
-        assessmentSettings:
-          body?.assessmentSettings && typeof body.assessmentSettings === "object"
-            ? body.assessmentSettings
-            : undefined,
-        assessmentMode:
-          body?.assessmentMode === "remote" ||
-          body?.assessmentMode === "hybrid" ||
-          body?.assessmentMode === "in_person"
-            ? body.assessmentMode
-            : undefined,
+        assessmentSettings,
+      });
+      if (weightError) {
+        return NextResponse.json({ error: weightError }, { status: 400 });
+      }
+
+      const [workspace, catalogue] = await Promise.all([
+        recruitment.getCampaign(campaignId),
+        recruitment.listAssessmentCatalogue(),
+      ]);
+      const assessments = assessmentDocumentIds.map((selectedId) => {
+        const item = catalogue.find(
+          (candidate) =>
+            candidate.releaseId === selectedId ||
+            candidate.definitionId === selectedId ||
+            candidate.slug === selectedId,
+        );
+        if (!item) {
+          throw new Error(`Assessment "${selectedId}" is not an active assessment release`);
+        }
+        const selectedVersion = readAssessmentSettingVersion(
+          assessmentSettings as Record<string, unknown> | undefined,
+          item.slug,
+        );
+        const releaseId = resolveCatalogueReleaseId({
+          slug: item.slug,
+          selectedVersion,
+          fallbackReleaseId: item.releaseId,
+          availableReleases: item.availableReleases ?? [
+            {
+              releaseId: item.releaseId,
+              releaseVersion: item.releaseVersion ?? "0.0.0",
+              status: "active",
+            },
+          ],
+        });
+        return {
+          definitionId: item.definitionId,
+          releaseId,
+          durationMinutes: null,
+          maxAttempts: 1,
+          weight: readAssessmentWeight(
+            assessmentSettings as Record<string, unknown> | undefined,
+            item.slug,
+            selectedId,
+          ),
+        };
+      });
+      await recruitment.replaceAssessmentStack(campaignId, {
+        expectedVersion: workspace.campaign.version,
+        assessments,
+        idempotencyKey: recruitmentIdempotencyKey(
+          "campaign:assessment-stack",
+          actor.userId,
+          { campaignId, assessments },
+        ),
       });
 
       return NextResponse.json({ data: { updated: true } });

@@ -1,7 +1,9 @@
 "use client";
 
-import { Loader2, WifiOff } from "lucide-react";
+import { Loader2, LogOut, WifiOff } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { portalCardClass } from "@/components/dashboard/portal/portal-design-tokens";
 
 type AssessmentReconnectOverlayProps = {
   open: boolean;
@@ -16,13 +18,13 @@ export function AssessmentReconnectOverlay({
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-background/85 backdrop-blur-sm"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-background/95"
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="assessment-reconnect-title"
       aria-describedby="assessment-reconnect-description"
     >
-      <div className="mx-4 w-full max-w-md rounded-2xl border border-border bg-card p-8 text-center shadow-xl dark:border-white/10">
+      <div className={cn(portalCardClass, "mx-4 w-full max-w-md p-8 text-center")}>
         <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/10 text-amber-600 dark:text-amber-400">
           <WifiOff className="h-7 w-7 animate-pulse" aria-hidden="true" />
         </div>
@@ -64,12 +66,22 @@ export function AssessmentPausedScreen({ className }: { className?: string }) {
         Assessment paused
       </h1>
       <p className="mt-4 max-w-lg text-sm leading-6 text-muted-foreground">
-        Your session was saved because the connection could not be restored. Please contact your
-        hiring team so they can review what happened and help you continue.
+        Your session was marked as abandoned because the connection could not be restored. Any
+        available progress snapshot has been saved for audit review.
       </p>
       <p className="mt-3 max-w-lg text-xs text-muted-foreground">
-        After your hiring team confirms the next step, refresh this page to continue.
+        You can close this assessment and return to your assessment list.
       </p>
+      <Button
+        type="button"
+        className="mt-6 rounded-lg"
+        onClick={() => {
+          window.location.href = "/candidate-dashboard";
+        }}
+      >
+        <LogOut className="mr-2 h-4 w-4" aria-hidden="true" />
+        Close assessment
+      </Button>
     </div>
   );
 }

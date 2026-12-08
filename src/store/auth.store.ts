@@ -11,10 +11,8 @@ interface AuthState {
 }
 
 /**
- * Cache de sesión para el perfil del usuario.
- * El servidor (Strapi) es siempre la fuente de verdad.
- * Este store evita re-fetches dentro de la misma sesión.
- * No usa persist — los datos de servidor no deben vivir en localStorage.
+ * Session profile cache. The domain API is authoritative.
+ * This store avoids re-fetches within the same session.
  */
 export const useAuthStore = create<AuthState>()(
     devtools(

@@ -1,7 +1,10 @@
 import * as React from "react";
 import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
-import { portalPanelClass } from "@/components/dashboard/portal/portal-design-tokens";
+import {
+  portalCardClass,
+  portalCardInteractiveClass,
+} from "@/components/dashboard/portal/portal-design-tokens";
 
 type DashboardInfoCardProps = React.ComponentProps<typeof Card> & {
   /** @deprecated Accents removed — all cards use the unified portal panel style */
@@ -12,13 +15,13 @@ type DashboardInfoCardProps = React.ComponentProps<typeof Card> & {
 };
 
 export const dashboardInfoPillClassName =
-  "inline-flex items-center gap-1.5 rounded-lg border border-border/60 bg-muted/35 px-2.5 py-1 text-xs font-medium text-muted-foreground dark:border-white/10 dark:bg-white/[0.04]";
+  "inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/35 px-2.5 py-1 text-xs font-medium text-muted-foreground";
 
 export const dashboardInfoMetaClassName =
-  "rounded-lg border border-border/60 bg-muted/35 px-2.5 py-1 text-xs font-semibold text-muted-foreground dark:border-white/10 dark:bg-white/[0.04]";
+  "rounded-md border border-border bg-muted/35 px-2.5 py-1 text-xs font-semibold text-muted-foreground";
 
 export function DashboardInfoCard({
-  interactive = true,
+  interactive = false,
   className,
   children,
   ...props
@@ -26,9 +29,7 @@ export function DashboardInfoCard({
   return (
     <Card
       className={cn(
-        portalPanelClass,
-        "backdrop-blur-sm",
-        interactive && "transition-[border-color,box-shadow] hover:border-primary/20 hover:shadow-md",
+        interactive ? portalCardInteractiveClass : portalCardClass,
         className
       )}
       {...props}

@@ -1,11 +1,6 @@
-import { AssessmentRecoveryWorkspace } from "@/components/admin/assessment-recovery-workspace";
+import { notFound } from "next/navigation";
 
-export default function HiringManagerAssessmentRecoveryPage() {
-  return (
-    <AssessmentRecoveryWorkspace
-      scope="portal"
-      title="Assessment recovery"
-      description="Review abandoned assessments in your campaigns and unlock candidates after verifying the request."
-    />
-  );
+/** Recovery is owned by the candidate report and administrative workspace. */
+export default function RemovedHiringManagerRecoveryPage() {
+  notFound();
 }

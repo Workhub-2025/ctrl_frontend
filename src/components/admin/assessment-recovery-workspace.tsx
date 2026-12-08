@@ -7,8 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AdminPageHeader, AdminTableShell } from "@/components/admin/admin-portal-ui";
+import { AssessmentAbandonedActions } from "@/components/dashboard/assessment-abandoned-actions";
 import { portalBadgeClass } from "@/components/dashboard/portal/portal-ui";
-import { AssessmentRecoveryDialog } from "@/components/assessment/shared";
 import { formatAbandonSnapshotSummary } from "@/lib/assessment-abandon-summary";
 import { formatAssessmentSlugLabel } from "@/lib/assessment-result-status";
 import {
@@ -21,7 +21,6 @@ type AssessmentRecoveryWorkspaceProps = {
   description?: string;
   scope?: "admin" | "portal";
   showSearch?: boolean;
-  showForceAbandon?: boolean;
 };
 
 function relativeTime(dateStr?: string | null): string {
@@ -46,14 +45,11 @@ export function AssessmentRecoveryWorkspace({
   description = "Review abandoned assessment snapshots and unlock candidates to resume or restart.",
   scope = "portal",
   showSearch = false,
-  showForceAbandon = false,
 }: AssessmentRecoveryWorkspaceProps) {
   const [attempts, setAttempts] = useState<CandidateAssessmentAttempt[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [selected, setSelected] = useState<CandidateAssessmentAttempt | null>(null);
-  const [recoverOpen, setRecoverOpen] = useState(false);
 
   const loadAttempts = useCallback(async (query?: string) => {
     try {
@@ -75,25 +71,8 @@ export function AssessmentRecoveryWorkspace({
     void loadAttempts();
   }, [loadAttempts]);
 
-  const openRecover = (attempt: CandidateAssessmentAttempt) => {
-    setSelected(attempt);
-    setRecoverOpen(true);
-  };
-
   const handleSearch = () => {
     void loadAttempts(searchQuery);
-  };
-
-  const handleForceAbandon = async (attempt: CandidateAssessmentAttempt) => {
-    if (!attempt.candidateSessionDocumentId || !attempt.assessmentSlug) return;
-    if (!window.confirm("Force abandon this assessment attempt?")) return;
-
-    await AssessmentAttemptService.adminForceAbandon({
-      candidateSessionDocumentId: attempt.candidateSessionDocumentId,
-      assessmentSlug: attempt.assessmentSlug,
-      reason: "admin_force_abandon",
-    });
-    await loadAttempts(searchQuery);
   };
 
   return (
@@ -154,80 +133,100 @@ export function AssessmentRecoveryWorkspace({
                   <th className="px-4 py-3 font-medium">Snapshot</th>
                   <th className="px-4 py-3 font-medium">Campaign</th>
                   <th className="px-4 py-3 font-medium">Abandoned</th>
+                  <th className="px-4 py-3 font-medium">Status</th>
                   <th className="px-4 py-3 font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {attempts.map((attempt) => (
-                  <tr
-                    key={attempt.documentId ?? `${attempt.candidateSessionDocumentId}-${attempt.assessmentSlug}`}
-                    className="border-b border-border/40 last:border-0"
-                  >
-                    <td className="px-4 py-4">
-                      <div className="font-medium text-foreground">{candidateLabel(attempt)}</div>
-                      <div className="text-xs text-muted-foreground">
-                        {attempt.users_permissions_user?.email ?? "No email"}
-                      </div>
-                    </td>
-                    <td className="px-4 py-4">
-                      {formatAssessmentSlugLabel(attempt.assessmentSlug ?? "unknown")}
-                    </td>
-                    <td className="px-4 py-4 text-muted-foreground">
-                      {formatAbandonSnapshotSummary(
-                        attempt.assessmentSlug ?? "",
-                        attempt.snapshot,
-                        attempt.contentVersion
-                      )}
-                      {attempt.abandonReason ? (
-                        <div className="mt-1">
-                          <Badge className={portalBadgeClass}>
-                            {attempt.abandonReason.replace(/_/g, " ")}
-                          </Badge>
+                {attempts.map((attempt) => {
+                  const candidateName = candidateLabel(attempt);
+                  const candidateEmail = attempt.users_permissions_user?.email ?? null;
+                  const campaignName = attempt.candidateSession?.campaign?.name ?? "Unknown campaign";
+                  const candidateSessionDocumentId =
+                    attempt.candidateSessionDocumentId ?? attempt.candidateSession?.documentId ?? "";
+                  const assessmentSlug = attempt.assessmentSlug ?? "";
+                  const assessmentLabel = formatAssessmentSlugLabel(assessmentSlug || "unknown");
+
+                  return (
+                    <tr
+                      key={attempt.documentId ?? `${candidateSessionDocumentId}-${assessmentSlug}`}
+                      className="border-b border-border/40 last:border-0"
+                    >
+                      <td className="px-4 py-4">
+                        <div className="font-medium text-foreground">{candidateName}</div>
+                        <div className="text-xs text-muted-foreground">
+                          {candidateEmail ?? "No email"}
                         </div>
-                      ) : null}
-                    </td>
-                    <td className="px-4 py-4 text-muted-foreground">
-                      {attempt.candidateSession?.campaign?.name ?? "Unknown campaign"}
-                    </td>
-                    <td className="px-4 py-4 text-muted-foreground">
-                      {relativeTime(attempt.abandonedAt ?? attempt.lastHeartbeatAt)}
-                    </td>
-                    <td className="px-4 py-4">
-                      <div className="flex flex-wrap gap-2">
-                        <Button size="sm" onClick={() => openRecover(attempt)}>
-                          Recover
-                        </Button>
-                        {showForceAbandon ? (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => void handleForceAbandon(attempt)}
-                          >
-                            Force abandon
-                          </Button>
+                      </td>
+                      <td className="px-4 py-4">
+                        {assessmentLabel}
+                      </td>
+                      <td className="px-4 py-4 text-muted-foreground">
+                        {formatAbandonSnapshotSummary(
+                          assessmentSlug,
+                          attempt.snapshot,
+                          attempt.contentVersion
+                        )}
+                        {attempt.abandonReason ? (
+                          <div className="mt-1">
+                            <Badge className={portalBadgeClass}>
+                              {attempt.abandonReason.replace(/_/g, " ")}
+                            </Badge>
+                          </div>
                         ) : null}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="px-4 py-4 text-muted-foreground">
+                        {campaignName}
+                      </td>
+                      <td className="px-4 py-4 text-muted-foreground">
+                        {relativeTime(attempt.abandonedAt ?? attempt.lastHeartbeatAt)}
+                      </td>
+                      <td className="px-4 py-4">
+                        <Badge className={portalBadgeClass}>
+                          {attempt.attemptStatus === "interrupted_locked"
+                            ? "Interrupted"
+                            : attempt.attemptStatus?.replace(/_/g, " ") ?? "Unknown"}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-4">
+                        {candidateSessionDocumentId && assessmentSlug ? (
+                          <AssessmentAbandonedActions
+                            candidateSessionDocumentId={candidateSessionDocumentId}
+                            assessmentSlug={assessmentSlug}
+                            assessmentLabel={assessmentLabel}
+                            candidateName={candidateName}
+                            candidateEmail={candidateEmail}
+                            campaignName={campaignName}
+                            snapshot={attempt.snapshot}
+                            contentVersion={attempt.contentVersion}
+                            abandonReason={attempt.abandonReason}
+                            abandonedAt={attempt.abandonedAt}
+                            attemptDocumentId={attempt.documentId}
+                            attemptStatus={attempt.attemptStatus}
+                            compact
+                            onRecovered={() => void loadAttempts(searchQuery)}
+                            recoverFn={
+                              scope === "admin"
+                                ? AssessmentAttemptService.adminRecover.bind(AssessmentAttemptService)
+                                : undefined
+                            }
+                            versionsUrl={scope === "admin" ? "/api/admin/assessment-versions" : undefined}
+                          />
+                        ) : (
+                          <Badge variant="outline" className="rounded-lg text-[10px] font-semibold text-muted-foreground">
+                            Missing session
+                          </Badge>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </AdminTableShell>
 
-      <AssessmentRecoveryDialog
-        attempt={selected}
-        open={recoverOpen}
-        onOpenChange={setRecoverOpen}
-        onRecovered={() => void loadAttempts(searchQuery)}
-        recoverFn={
-          scope === "admin"
-            ? AssessmentAttemptService.adminRecover.bind(AssessmentAttemptService)
-            : AssessmentAttemptService.recover.bind(AssessmentAttemptService)
-        }
-        versionsUrl={scope === "admin" ? "/api/admin/assessment-versions" : "/api/assessment/versions"}
-      />
     </div>
   );
 }

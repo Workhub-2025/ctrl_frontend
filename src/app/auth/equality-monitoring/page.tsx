@@ -4,9 +4,11 @@ import { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/hooks/use-auth';
 import EqualityMonitoringForm from '@/components/auth/equality-monitoring-form';
-import { EqualityMonitoringData } from '@/types';
+import { EqualityMonitoringState } from '@/types';
 import { toast } from '@/hooks/use-toast';
-import { normalizeRole, routeForRole } from '@/lib/auth/role-model';
+import { UserProfileService } from '@/services/user-profile.service';
+import { routeForRole } from '@/lib/auth/role-model';
+import { canAccessEqualityMonitoring } from '@/lib/profile-authority';
 
 // Component that uses useSearchParams
 function EqualityMonitoringContent() {
@@ -20,7 +22,7 @@ function EqualityMonitoringContent() {
   useEffect(() => {
     if (!authLoading) {
       if (!isAuthenticated) {
-        router.push('/auth/register');
+        router.push('/auth/login');
         return;
       }
       
@@ -28,45 +30,43 @@ function EqualityMonitoringContent() {
         return;
       }
       
-      // Check if user is a candidate
-      const isCandidate = normalizeRole(user.role) === 'candidate';
-      
-      if (!isCandidate) {
-        // Non-candidates shouldn't see this form
+      // Check if user can access equality monitoring
+      if (!canAccessEqualityMonitoring(user.role)) {
         router.push(routeForRole(user.role));
         return;
       }
       
-      // Check if already completed (by checking if the object exists and has properties)
-      const hasCompleted = !!user?.equalityMonitoring && Object.keys(user.equalityMonitoring).length > 0;
-      if (hasCompleted) {
-        router.push('/candidate-dashboard/');
+      // Completed or explicitly dismissed (dismissal ≠ survey completion)
+      const settled =
+        user?.hasCompletedEqualityMonitoring === true ||
+        !!(user as { equalityPromptDismissedAt?: string | null })
+          ?.equalityPromptDismissedAt ||
+        (!!user?.equalityMonitoring &&
+          (user.equalityMonitoring as { completed?: boolean }).completed === true);
+      if (settled) {
+        router.push(routeForRole(user.role));
         return;
       }
     }
   }, [user, isAuthenticated, authLoading, router]);
 
-  const handleComplete = async (data: EqualityMonitoringData) => {
+  const handleComplete = async (data: EqualityMonitoringState) => {
     if (!user?.id) return;
     
     try {
       setIsLoading(true);
       
-      console.log('💾 Saving equality monitoring data:', data);
-      
       // Use updateProfile so the Zustand store and session stay in sync
-      const updatedUser = await updateProfile({ equalityMonitoring: data });
-      
-      console.log('✅ Equality monitoring data saved successfully:', updatedUser);
+      await updateProfile({ equalityMonitoring: data });
       
       toast({
         title: 'Thank you!',
         description: 'Your equality monitoring information has been saved.',
       });
       
-      router.push('/candidate-dashboard/');
+      router.push(routeForRole(user.role));
     } catch (error) {
-      console.error('❌ Error saving equality monitoring:', error);
+      console.error('Error saving equality monitoring:', error);
       toast({
         title: 'Error',
         description: 'Could not save your information. Please try again.',
@@ -77,16 +77,33 @@ function EqualityMonitoringContent() {
     }
   };
 
-  const handleSkip = () => {
-    router.push('/candidate-dashboard/');
+  const handleSkip = async () => {
+    try {
+      setIsLoading(true);
+      await UserProfileService.dismissEqualityPrompt();
+      toast({
+        title: 'Skipped for now',
+        description: 'You can complete equality monitoring later from your profile.',
+      });
+      router.push(routeForRole(user.role));
+    } catch (error) {
+      toast({
+        title: 'Could not skip',
+        description:
+          error instanceof Error ? error.message : 'Please try again.',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   // Show loading while checking authentication
   if (authLoading || !user) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-4">
+      <div className="min-h-[100dvh] flex items-center justify-center p-4">
         <div className="text-center">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto mb-4" />
+          <div className="motion-safe:animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto mb-4" />
           <p className="text-muted-foreground">Loading...</p>
         </div>
       </div>
@@ -106,9 +123,9 @@ function EqualityMonitoringContent() {
 // Loading fallback component
 function EqualityMonitoringLoading() {
   return (
-    <div className="min-h-screen flex items-center justify-center p-4">
+    <div className="min-h-[100dvh] flex items-center justify-center p-4">
       <div className="text-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto mb-4" />
+        <div className="motion-safe:animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto mb-4" />
         <p className="text-muted-foreground">Loading form...</p>
       </div>
     </div>
