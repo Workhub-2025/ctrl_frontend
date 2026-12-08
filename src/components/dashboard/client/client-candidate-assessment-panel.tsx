@@ -18,6 +18,7 @@ import {
   portalPanelNestedClass,
   portalProgressBarClass,
   portalScoreMeterClass,
+  portalScoreMeterToneClass,
 } from "@/components/dashboard/portal/portal-design-tokens";
 import { getAssessmentKey } from "@/lib/hiring-manager/assessment-matching";
 import { isAbandonedAssessmentResult } from "@/lib/assessment-result-status";
@@ -142,7 +143,7 @@ export function ClientCandidateAssessmentPanel({
               <p className={portalLabelClass}>Weighted score</p>
               <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-muted/40">
                 <div
-                  className={portalScoreMeterClass}
+                  className={cn(portalScoreMeterClass, portalScoreMeterToneClass(composite))}
                   style={{ width: `${Math.max(0, Math.min(100, composite))}%` }}
                 />
               </div>
