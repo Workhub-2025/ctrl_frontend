@@ -86,7 +86,7 @@ export type FirebasePriceRow = Readonly<{
 
 const PLATFORM_PRICE_KEYS = {
   baseYearly: "platform.base_yearly",
-  seatOneOff: "platform.seat_one_off",
+  seatMonthly: "platform.seat_monthly",
   assessmentAddon: "platform.assessment_addon",
   feature: (key: string) => `platform.feature.${key}`,
   contractYearly: (tier: string) => `platform.contract.${tier}.yearly`,
@@ -196,7 +196,7 @@ export function platformPricingFromFirebasePrices(
   return {
     currency: base?.currency ?? "gbp",
     basePlatformYearlyPence: base?.amountPence ?? 0,
-    seatOneOffPence: byKey.get(PLATFORM_PRICE_KEYS.seatOneOff)?.amountPence ?? 0,
+    seatMonthlyPence: byKey.get(PLATFORM_PRICE_KEYS.seatMonthly)?.amountPence ?? 0,
     assessmentAddonPence:
       byKey.get(PLATFORM_PRICE_KEYS.assessmentAddon)?.amountPence ?? 0,
     featurePrices,
@@ -446,14 +446,14 @@ export function createFirebaseBillingApi(
       );
       writes.push(
         this.upsertPriceVersion({
-          priceKey: PLATFORM_PRICE_KEYS.seatOneOff,
+          priceKey: PLATFORM_PRICE_KEYS.seatMonthly,
           priceVersion: version,
           amountPence: Math.max(
             0,
-            Math.round(Number(pricing.seatOneOffPence ?? 0)),
+            Math.round(Number(pricing.seatMonthlyPence ?? 0)),
           ),
-          oneOff: true,
-          billingInterval: "once",
+          oneOff: false,
+          billingInterval: "month",
           effectiveFrom,
         }),
       );
