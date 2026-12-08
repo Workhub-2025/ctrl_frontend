@@ -13,7 +13,7 @@ export function warnIfProductionSecurityGaps() {
   if (!isUpstashConfigured()) {
     const allowInMemory = process.env.ALLOW_IN_MEMORY_SECURITY === "true";
     const message =
-      "[SECURITY] UPSTASH_REDIS_REST_URL/TOKEN not set — login lockout, rate limits, audit persistence, and portal server read cache are per-instance only.";
+      "[SECURITY] UPSTASH_REDIS_REST_URL/TOKEN not set — API rate limits and the shared catalogue/organisation cache are per-instance only.";
 
     if (allowInMemory) {
       console.warn(`${message} ALLOW_IN_MEMORY_SECURITY=true — not recommended for production.`);

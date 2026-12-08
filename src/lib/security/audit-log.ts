@@ -1,9 +1,3 @@
-import {
-  upstashLpush,
-  upstashLtrim,
-  upstashPexpire,
-} from "@/lib/security/upstash-rest";
-
 type AuthAuditEvent =
   | "login_attempt"
   | "login_success"
@@ -21,24 +15,12 @@ type AuthAuditEvent =
 type AuditMetadata = Record<string, string | number | boolean | undefined | null>;
 
 const AUDIT_PREFIX = "[SECURITY_AUDIT]";
-const AUDIT_REDIS_KEY = "security:audit:events";
-/** Cap persisted audit events (newest-first list after LPUSH). */
-const AUDIT_MAX_EVENTS = 5_000;
-/** Rolling retention for the audit list key. */
-const AUDIT_TTL_MS = 30 * 24 * 60 * 60_000;
-
-async function persistAuditEvent(serialized: string) {
-  const pushed = await upstashLpush(AUDIT_REDIS_KEY, serialized);
-  if (!pushed) return;
-
-  await Promise.all([
-    upstashLtrim(AUDIT_REDIS_KEY, 0, AUDIT_MAX_EVENTS - 1),
-    upstashPexpire(AUDIT_REDIS_KEY, AUDIT_TTL_MS),
-  ]);
-}
 
 /**
- * Structured auth audit logger. Always logs to stdout; optionally persists to Upstash.
+ * Structured auth audit logger. Writes to stdout only (Vercel runtime logs).
+ *
+ * Events carry personal data (email, IP address, user agent), so they are
+ * deliberately not persisted to Upstash: it must not hold personal data.
  */
 export const logAuthAuditEvent = (
   event: AuthAuditEvent,
@@ -55,6 +37,4 @@ export const logAuthAuditEvent = (
   } catch {
     console.info(AUDIT_PREFIX, payload);
   }
-
-  void persistAuditEvent(JSON.stringify(payload)).catch(() => undefined);
 };
