@@ -8,22 +8,24 @@ import {
 } from "@/lib/security/upstash-rest";
 
 /**
- * Distributed read cache for portal server loaders (catalogue, entitlements).
+ * Read cache for portal server loaders.
  *
  * Two tiers:
- * - In-process Map: warm Vercel isolates skip Upstash entirely on the next hit.
- * - Upstash Redis (same credentials as rate limits / lockout) for cross-instance
- *   sharing. Values are written as Redis SET bodies, not URL path segments.
+ * - In-process Map: every key. Warm Vercel isolates answer the next hit locally.
+ * - Upstash Redis: ONLY keys listed in {@link SHARED_CACHE_KEY_PREFIXES}, which
+ *   hold no personal data (assessment catalogue, organisation cache counters).
+ *   Upstash must never hold personal data, so user- and tenant-scoped screens
+ *   (user context, dashboards, overviews, candidate reports, admin aggregates)
+ *   stay in process memory only. Add a prefix here only for data that cannot
+ *   identify a person.
  *
  * Dev without Upstash uses the in-memory Map only.
  *
- * Do NOT cache JWTs, session cookies, passwords, or full /users/me payloads — only
- * normalized, non-secret read models. User- or tenant-scoped keys must include an
- * id in the key string.
+ * Do NOT cache JWTs, session cookies or passwords. User- or tenant-scoped keys
+ * must include an id in the key string.
  *
  * Next.js `unstable_cache` is intentionally not used here: it is per-instance and
- * can behave inconsistently across serverless workers; Upstash is the project
- * standard for shared FE state.
+ * can behave inconsistently across serverless workers.
  */
 
 type MemoryEntry = { value: unknown; expiresAt: number };
@@ -33,6 +35,13 @@ const inFlight = new Map<string, Promise<unknown>>();
 
 const KEY_PREFIX = "portal:";
 const MAX_MEMORY_ENTRIES = 200;
+
+/** Cache keys (without the `portal:` namespace) that may be shared via Upstash. */
+const SHARED_CACHE_KEY_PREFIXES = ["catalogue:", "org-gen-probe:"] as const;
+
+export function isSharedPortalCacheKey(key: string): boolean {
+  return SHARED_CACHE_KEY_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
 
 function namespacedKey(key: string) {
   return `${KEY_PREFIX}${key}`;
@@ -94,9 +103,11 @@ export async function portalServerCacheGetOrSet<T>(
     return pending as Promise<T>;
   }
 
+  const shared = isUpstashConfigured() && isSharedPortalCacheKey(key);
+
   const loadPromise = (async () => {
     try {
-      if (isUpstashConfigured()) {
+      if (shared) {
         const cached = await upstashGetJson<T>(redisKey);
         if (cached !== null) {
           writeMemory(redisKey, cached, ttlMs);
@@ -106,7 +117,7 @@ export async function portalServerCacheGetOrSet<T>(
 
       const value = await factory();
       writeMemory(redisKey, value, ttlMs);
-      if (isUpstashConfigured()) {
+      if (shared) {
         void upstashSetJson(redisKey, value, ttlMs);
       }
       return value;
@@ -124,7 +135,7 @@ export async function portalServerCacheDel(key: string): Promise<void> {
   inFlight.delete(redisKey);
   memoryStore.delete(redisKey);
 
-  if (isUpstashConfigured()) {
+  if (isUpstashConfigured() && isSharedPortalCacheKey(key)) {
     await upstashDel(redisKey);
   }
 }

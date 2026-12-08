@@ -86,7 +86,7 @@ export const UK_SUB_PROCESSOR_CATEGORIES: SubProcessorEntry[] = [
   },
   {
     category: "Security & rate limiting",
-    purpose: "Distributed login lockout, API rate limits, audit event persistence",
+    purpose: "API rate-limit counters (keyed hashes, no personal data) and a shared cache of non-personal data",
     currentVendor: "Upstash Redis (EU region)",
     location: process.env.NEXT_PUBLIC_CTRL_UPSTASH_LOCATION?.trim() || "Not configured",
     safeguard: "UK IDTA / SCCs where applicable",

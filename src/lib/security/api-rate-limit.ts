@@ -27,6 +27,50 @@ function scopedRateLimitKey(key: string): string {
   return `${rateLimitEnvPrefix()}:${key}`;
 }
 
+/*
+ * Upstash must not hold personal data. Bucket keys contain user ids and client
+ * IP addresses, so only a keyed one-way hash of the key is sent there. Web
+ * Crypto keeps this usable from the Edge middleware as well as Node routes.
+ */
+const RATE_LIMIT_HASH_CONTEXT = "ctrl:rate-limit:v1:";
+let rateLimitHmacKey: { secret: string; key: Promise<CryptoKey> } | null = null;
+
+function rateLimitHmacKeyFor(secret: string): Promise<CryptoKey> {
+  if (rateLimitHmacKey?.secret !== secret) {
+    rateLimitHmacKey = {
+      secret,
+      key: crypto.subtle.importKey(
+        "raw",
+        new TextEncoder().encode(secret),
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign"],
+      ),
+    };
+  }
+  return rateLimitHmacKey.key;
+}
+
+/**
+ * Opaque Upstash key for a rate-limit bucket, or null when no server secret is
+ * available (the caller then stays in memory rather than store a readable key).
+ */
+export async function hashRateLimitKey(key: string): Promise<string | null> {
+  const secret = process.env.NEXTAUTH_SECRET?.trim();
+  if (!secret) {
+    return null;
+  }
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    await rateLimitHmacKeyFor(secret),
+    new TextEncoder().encode(`${RATE_LIMIT_HASH_CONTEXT}${key}`),
+  );
+  // 128 bits is ample to keep buckets apart and reveals nothing about the input.
+  return Array.from(new Uint8Array(signature).slice(0, 16), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
 /**
  * Invitation / Firebase account provisioning is abuse-sensitive but also easy
  * to burn through during Preview rehearsal (retries, shared NAT, failed
@@ -122,7 +166,12 @@ const applyUpstashRateLimit = async ({
     return applyMemoryRateLimit({ key, limit, windowMs });
   }
 
-  const redisKey = `rate:${key}`;
+  const hashedKey = await hashRateLimitKey(key).catch(() => null);
+  if (!hashedKey) {
+    return applyMemoryRateLimit({ key, limit, windowMs });
+  }
+
+  const redisKey = `rate:${hashedKey}`;
   const results = await upstashPipeline([
     ["INCR", redisKey],
     ["PEXPIRE", redisKey, windowMs, "NX"],

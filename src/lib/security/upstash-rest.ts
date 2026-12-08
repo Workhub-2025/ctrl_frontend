@@ -111,44 +111,6 @@ export async function upstashDel(key: string): Promise<boolean> {
   return typeof result === "number" && result >= 0;
 }
 
-export async function upstashLpush(key: string, value: string): Promise<boolean> {
-  const result = await upstashCommand(["LPUSH", key, value]);
-  return typeof result === "number" && result > 0;
-}
-
-export async function upstashLlen(key: string): Promise<number> {
-  const result = await upstashCommand(["LLEN", key]);
-  return typeof result === "number" && result >= 0 ? result : 0;
-}
-
-export async function upstashLtrim(
-  key: string,
-  start: number,
-  stop: number,
-): Promise<boolean> {
-  const result = await upstashCommand(["LTRIM", key, start, stop]);
-  return result === "OK";
-}
-
-export async function upstashLrange(
-  key: string,
-  start: number,
-  stop: number,
-): Promise<string[]> {
-  const result = await upstashCommand(["LRANGE", key, start, stop]);
-  return Array.isArray(result)
-    ? result.filter((item): item is string => typeof item === "string")
-    : [];
-}
-
-export async function upstashPexpire(key: string, ttlMs: number): Promise<boolean> {
-  if (ttlMs <= 0) {
-    return false;
-  }
-  const result = await upstashCommand(["PEXPIRE", key, ttlMs]);
-  return result === 1;
-}
-
 export async function upstashGetJson<T>(key: string): Promise<T | null> {
   const raw = await upstashGet(key);
   if (!raw) {
